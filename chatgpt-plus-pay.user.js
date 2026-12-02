@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT Plus 一键充值
 // @namespace    codex-plus
-// @version      1.0.1
+// @version      1.1.0
 // @description  粘贴 Session JSON,一键生成 Plus 订阅支付链(菲律宾 PHP 置顶)。不切换账号、不读写 cookie,只用 accessToken 调 checkout 接口。accessToken 被服务端吊销时给出可操作提示。
 // @author       codex_plus
 // @match        https://chatgpt.com/*
@@ -34,7 +34,7 @@
     { label: "🇺🇸 美国 · USD",   country: "US", currency: "USD" },
   ];
 
-  // ── 存储(仅存 accessToken,不存其他凭证) ─────────────────────────────────
+  // ── 存储(仅存 accessToken,不存其他凭证;另存界面状态) ──────────────────
   const store = {
     get: (k, d) => { try { const v = GM_getValue(k); return v === undefined ? d : v; } catch (e) { return d; } },
     set: (k, v) => { try { GM_setValue(k, v); } catch (e) {} },
@@ -258,11 +258,16 @@
 
   // ── UI ────────────────────────────────────────────────────────────────────
   const CSS = `
-#cpay-btn{position:fixed;bottom:80px;right:16px;z-index:2147483646;
-  width:48px;height:48px;border-radius:50%;border:none;cursor:pointer;
+#cpay-btn{--launcher-size:48px;position:fixed;bottom:80px;right:16px;z-index:2147483646;
+  box-sizing:border-box;width:var(--launcher-size);height:var(--launcher-size);
+  border-radius:50%;border:none;cursor:grab;touch-action:none;user-select:none;
   background:#10a37f;color:#fff;font-size:22px;line-height:48px;text-align:center;
   box-shadow:0 2px 8px rgba(0,0,0,.35);transition:opacity .15s}
 #cpay-btn:hover{opacity:.85}
+#cpay-btn.is-positioned{right:auto;bottom:auto;
+  left:clamp(0px,var(--launcher-x),calc(100% - var(--launcher-size)));
+  top:clamp(0px,var(--launcher-y),calc(100% - var(--launcher-size)))}
+#cpay-btn.is-dragging{cursor:grabbing}
 #cpay-panel{position:fixed;bottom:140px;right:16px;z-index:2147483647;
   width:360px;background:#fff;border-radius:12px;
   box-shadow:0 4px 24px rgba(0,0,0,.18);font-family:system-ui,sans-serif;
@@ -316,6 +321,51 @@
   }
 
   function $(id) { return document.getElementById(id); }
+
+  function makeLauncherDraggable(btn, positionKey, toggle) {
+    let drag = null;
+    let dragged = false;
+    const place = (left, top) => {
+      btn.style.setProperty("--launcher-x", left + "px");
+      btn.style.setProperty("--launcher-y", top + "px");
+    };
+    const saved = store.get(positionKey, null);
+    if (saved && Number.isFinite(saved.left) && Number.isFinite(saved.top)) {
+      place(saved.left, saved.top);
+      btn.classList.add("is-positioned");
+    }
+
+    btn.onpointerdown = (e) => {
+      if (drag || !e.isPrimary || e.button !== 0) return;
+      const { left, top } = btn.getBoundingClientRect();
+      drag = { id: e.pointerId, x: e.clientX, y: e.clientY, left, top };
+      dragged = false;
+      btn.setPointerCapture(e.pointerId);
+    };
+    btn.onpointermove = (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const dx = e.clientX - drag.x;
+      const dy = e.clientY - drag.y;
+      if (!dragged) {
+        if (Math.hypot(dx, dy) < 4) return;
+        dragged = true;
+        btn.classList.add("is-positioned", "is-dragging");
+      }
+      place(drag.left + dx, drag.top + dy);
+    };
+    const finish = (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      drag = null;
+      if (!dragged) return;
+      btn.classList.remove("is-dragging");
+      // 保存 CSS 边界限制后的实际坐标;缩小窗口时 CSS 仍会限制位置。
+      const { left, top } = btn.getBoundingClientRect();
+      place(left, top);
+      store.set(positionKey, { left, top });
+    };
+    btn.onpointerup = btn.onpointercancel = btn.onlostpointercapture = finish;
+    btn.onclick = (e) => { if (!dragged || e.detail === 0) toggle(); };
+  }
 
   function buildUI() {
     // 悬浮按钮
@@ -434,7 +484,7 @@
     }
 
     // ── 事件绑定 ──
-    btn.onclick = () => panel.classList.toggle("open");
+    makeLauncherDraggable(btn, "cpay_launcher_pos", () => panel.classList.toggle("open"));
 
     $("cpay-clear").onclick = () => {
       currentToken = ""; store.set("cpay_token", "");

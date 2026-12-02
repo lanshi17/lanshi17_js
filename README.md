@@ -16,7 +16,7 @@ Tampermonkey(油猴)用户脚本集合。GitHub:https://github.com/lanshi17 有a
 
 ### 使用步骤
 1. 登录目标 ChatGPT 账号,打开 `chatgpt.com/api/auth/session`,全选复制 JSON
-2. 点页面右下角 💳 悬浮按钮打开面板
+2. 点页面右下角 💳 悬浮按钮打开面板;可用鼠标或触控拖动按钮,刷新后保留位置
 3. 把 JSON 粘贴进输入框
 4. 点「🇵🇭 菲律宾 · PHP」(最便宜)——或选其他地区
 5. 等 2–5 秒拿到 pay.openai.com 长链,复制后在干净浏览器里打开支付
@@ -41,6 +41,7 @@ Tampermonkey(油猴)用户脚本集合。GitHub:https://github.com/lanshi17 有a
 
 ### 功能
 - 悬浮球 + 油猴菜单双入口;面板深/浅色自适应(跟随系统)
+- 悬浮球可用鼠标或触控拖动,刷新后保留位置
 - 「保存当前账号」捕获当前登录 ST;「导入」支持 会话 JSON / 裸 ST / 备份 JSON(可批量)
 - 「导入」支持任意结构 JSON:账号对象含 sessionToken / refresh_token / access_token 任一字段即可
   (兼容本脚本备份、sub2api、CLIProxyAPI 等导出);仅带 API/OAuth 凭证(无 ST)的账号

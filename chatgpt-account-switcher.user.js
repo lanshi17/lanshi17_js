@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT 多账号一键切换(本地 ST)
 // @namespace    codex-plus
-// @version      1.8.0
+// @version      1.10.0
 // @description  在 chatgpt.com 保存多个账号的 sessionToken(ST),悬浮球/菜单一键切换,支持备份导入导出。新增 Plus 订阅支付链一键生成(菲律宾 PHP 置顶,Stripe init 三步长链,可直跳 pay.openai.com 支付页)。原理:网页登录态 = HttpOnly cookie `__Secure-next-auth.session-token`,用 GM_cookie 删旧写新后刷新。需要 Tampermonkey(GM_cookie 仅 TM 支持)。导入支持任意结构 JSON:账号对象含 sessionToken / refresh_token / access_token 任一字段即可识别。
 // @author       codex_plus
 // @match        https://chatgpt.com/*
@@ -87,6 +87,9 @@
  * - 导入回报「新增 X 个,更新 Y 个」,不再只报总数;支持把文件直接拖到面板上导入;Ctrl/Cmd+Enter 提交
  * - 账号多于一屏时出现搜索框,按子串即时过滤
  * - 面板加宽到 380px、列表高度自适应(52vh 上限),空状态与导入区文案重写;复制 Token 成功给按钮文字反馈
+ *
+ * v1.10.0
+ * - 悬浮球支持鼠标/触控拖拽,自动限制在视口内并记住位置;拖拽不会误触打开面板
  */
 (function () {
   "use strict";
@@ -260,11 +263,16 @@
 #cas-import-text:focus{outline:none;border-color:var(--cas-accent)}
 #cas-import-file{display:none}
 #cas-import-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:8px}
-#cas-launch{position:fixed;right:20px;bottom:20px;z-index:2147483646;width:40px;height:40px;
+#cas-launch{--launcher-size:40px;position:fixed;right:20px;bottom:20px;z-index:2147483646;
+  box-sizing:border-box;width:var(--launcher-size);height:var(--launcher-size);
   border-radius:50%;border:1px solid var(--cas-border);background:var(--cas-bg);color:var(--cas-fg);
-  font:600 15px/1 system-ui,-apple-system,sans-serif;cursor:pointer;box-shadow:0 4px 16px rgba(0,0,0,.25);
-  opacity:.85;transition:opacity .15s,transform .15s}
-#cas-launch:hover{opacity:1;transform:scale(1.06)}
+  font:600 15px/1 system-ui,-apple-system,sans-serif;cursor:grab;touch-action:none;user-select:none;
+  box-shadow:0 4px 16px rgba(0,0,0,.25);opacity:.85;transition:opacity .15s}
+#cas-launch:hover{opacity:1}
+#cas-launch.is-positioned{right:auto;bottom:auto;
+  left:clamp(0px,var(--launcher-x),calc(100% - var(--launcher-size)));
+  top:clamp(0px,var(--launcher-y),calc(100% - var(--launcher-size)))}
+#cas-launch.is-dragging{cursor:grabbing}
 #cas-alert{position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:2147483647;
   display:flex;align-items:center;gap:8px;background:#7f1d1d;color:#fff;padding:8px 12px;border-radius:10px;
   box-shadow:0 8px 24px rgba(0,0,0,.3);max-width:min(560px,92vw)}
@@ -1236,19 +1244,67 @@
   }
 
   // ---------- UI:悬浮球 / 失效横幅 ----------
+  function makeLauncherDraggable(btn, positionKey, toggle) {
+    let drag = null;
+    let dragged = false;
+    const place = (left, top) => {
+      btn.style.setProperty("--launcher-x", left + "px");
+      btn.style.setProperty("--launcher-y", top + "px");
+    };
+    const saved = store.get(positionKey, null);
+    if (saved && Number.isFinite(saved.left) && Number.isFinite(saved.top)) {
+      place(saved.left, saved.top);
+      btn.classList.add("is-positioned");
+    }
+
+    btn.onpointerdown = (e) => {
+      if (drag || !e.isPrimary || e.button !== 0) return;
+      const { left, top } = btn.getBoundingClientRect();
+      drag = { id: e.pointerId, x: e.clientX, y: e.clientY, left, top };
+      dragged = false;
+      btn.setPointerCapture(e.pointerId);
+    };
+    btn.onpointermove = (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const dx = e.clientX - drag.x;
+      const dy = e.clientY - drag.y;
+      if (!dragged) {
+        if (Math.hypot(dx, dy) < 4) return;
+        dragged = true;
+        btn.classList.add("is-positioned", "is-dragging");
+      }
+      place(drag.left + dx, drag.top + dy);
+    };
+    const finish = (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      drag = null;
+      if (!dragged) return;
+      btn.classList.remove("is-dragging");
+      // 保存 CSS 边界限制后的实际坐标;缩小窗口时 CSS 仍会限制位置。
+      const { left, top } = btn.getBoundingClientRect();
+      place(left, top);
+      store.set(positionKey, { left, top });
+    };
+    btn.onpointerup = btn.onpointercancel = btn.onlostpointercapture = finish;
+    btn.onclick = (e) => { if (!dragged || e.detail === 0) toggle(); };
+  }
+
   function launcher() {
-    const old = document.getElementById("cas-launch");
-    if (old) old.remove();
-    if (store.get("cas_hide_launcher", false)) return;
-    const all = getAccounts();
-    const active = getActive();
-    const btn = el("button");
-    btn.id = "cas-launch";
-    const label = active || "";
+    let btn = document.getElementById("cas-launch");
+    if (store.get("cas_hide_launcher", false)) {
+      if (btn) btn.remove();
+      return;
+    }
+    if (!btn) {
+      btn = el("button");
+      btn.id = "cas-launch";
+      makeLauncherDraggable(btn, "cas_launcher_pos", () =>
+        document.getElementById("cas-panel") ? closePanel() : panel());
+      document.documentElement.appendChild(btn);
+    }
+    const label = getActive() || "";
     btn.textContent = label ? (label.trim().charAt(0).toUpperCase() || "⇄") : "⇄";
     btn.title = label ? "账号切换(当前:" + label + ")" : "账号切换";
-    btn.onclick = () => (document.getElementById("cas-panel") ? closePanel() : panel());
-    document.documentElement.appendChild(btn);
   }
 
   function invalidBanner() {
