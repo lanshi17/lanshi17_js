@@ -1,0 +1,198 @@
+==========================================
+  Code Agent CLI 更新/安装脚本
+==========================================
+
+--- bun ---
+[0;32m[INFO][0m 当前版本: 1.4.4
+[0;32m[INFO][0m 已是远端最新（1.4.4），跳过 installer 重装
+
+--- claude (@anthropic-ai/claude-code) ---
+[1;33m[WARN][0m 已安装 @anthropic-ai/claude-code@2.1.316 ≠ 目标 latest (2.1.322)，需要重装
+[0;32m[INFO][0m 安装/更新 @anthropic-ai/claude-code@latest ...
+bun add v1.4.4 (38afee6c8)
+Resolving dependencies
+Resolved, downloaded and extracted [22]
+Saved lockfile
+
+installed @anthropic-ai/claude-code@2.1.322 with binaries:
+ - claude
+
+2 packages installed [155.07s]
+[0;32m[INFO][0m claude 2.1.322 (Claude Code)
+
+--- codex (@openai/codex) ---
+[1;33m[WARN][0m 已安装 @openai/codex@0.166.0 ≠ 目标 latest (0.167.2)，需要重装
+[0;32m[INFO][0m 安装/更新 @openai/codex@latest ...
+bun add v1.4.4 (38afee6c8)
+Resolving dependencies
+Resolved, downloaded and extracted [5]
+Saved lockfile
+
+installed @openai/codex@0.167.2 with binaries:
+ - codex
+
+2 packages installed [53.25s]
+[0;32m[INFO][0m codex codex-cli 0.167.2
+
+--- omp (@oh-my-pi/pi-coding-agent) ---
+[1;33m[WARN][0m 已安装 @oh-my-pi/pi-coding-agent@18.15.0 ≠ 目标 latest (18.19.0)，需要重装
+[0;32m[INFO][0m 安装/更新 @oh-my-pi/pi-coding-agent@latest ...
+bun add v1.4.4 (38afee6c8)
+Resolving dependencies
+Resolved, downloaded and extracted [75]
+error: failed to link @oh-my-pi/pi-coding-agent: EEXIST
+Saved lockfile
+
+installed @oh-my-pi/pi-coding-agent@18.19.0 with binaries:
+ - omp
+
+15 packages installed [36.50s]
+Failed to install 1 package
+[0;31m[ERROR][0m @oh-my-pi/pi-coding-agent 安装/更新失败
+
+--- codegraph (@colbymchenry/codegraph) ---
+[0;32m[INFO][0m 已安装 @colbymchenry/codegraph@1.6.2，与目标 latest (1.6.2) 一致
+[0;32m[INFO][0m 安装/更新 @colbymchenry/codegraph@latest ...
+bun add v1.4.4 (38afee6c8)
+Resolving dependencies
+Resolved, downloaded and extracted [1]
+
+installed @colbymchenry/codegraph@1.6.2 with binaries:
+ - codegraph
+
+[564.00ms] done
+[0;32m[INFO][0m codegraph 1.6.2
+
+--- dsh (@deepseek-ai/dsh) ---
+[1;33m[WARN][0m 已安装 @deepseek-ai/dsh@0.2.1-rc.5 ≠ 目标 latest (0.2.2-rc.1)，需要重装
+[0;32m[INFO][0m 安装/更新 @deepseek-ai/dsh@latest ...
+bun add v1.4.4 (38afee6c8)
+Resolving dependencies
+Resolved, downloaded and extracted [1377]
+Saved lockfile
+
+installed @deepseek-ai/dsh@0.2.2-rc.1 with binaries:
+ - dsh
+
+349 packages installed [18.60s]
+
+Blocked 1 postinstall. Run `bun pm -g untrusted` for details.
+[0;32m[INFO][0m dsh 0.2.2-rc.1
+
+--- dsh-tui (@deepseek-harness-tui/dsh-tui) ---
+[1;33m[WARN][0m 已安装 @deepseek-harness-tui/dsh-tui@0.18.0 ≠ 目标 latest (0.19.0)，需要重装
+[0;32m[INFO][0m 安装/更新 @deepseek-harness-tui/dsh-tui@latest ...
+bun add v1.4.4 (38afee6c8)
+Resolving dependencies
+Resolved, downloaded and extracted [52]
+warn: GET https://registry.npmmirror.com/@dsh-tui-vendor%2fmathjax-tex-svg - 404
+Saved lockfile
+
+installed @deepseek-harness-tui/dsh-tui@0.19.0 with binaries:
+ - dst
+ - dsh-tui
+
+1 package installed [9.26s]
+[0;32m[INFO][0m dsh-tui @deepseek-harness-tui/dsh-tui 0.19.0 (launcher)
+profile: 0.18.0  /Users/lanshi/.dsh/profiles/dsh-tui/node_modules/@deepseek-harness-tui/dsh-tui
+
+--- gemini (@google/gemini-cli) ---
+[1;33m[WARN][0m 已安装 @google/gemini-cli@0.66.0 ≠ 目标 latest (0.68.0)，需要重装
+[0;32m[INFO][0m 安装/更新 @google/gemini-cli@latest ...
+bun add v1.4.4 (38afee6c8)
+Resolving dependencies
+Resolved, downloaded and extracted [3]
+Saved lockfile
+
+installed @google/gemini-cli@0.68.0 with binaries:
+ - gemini
+
+1 package installed [13.66s]
+[0;32m[INFO][0m gemini 0.68.0
+
+--- omp natives 残留检查 ---
+--- dsh 栈一致性 ---
+[1;33m[WARN][0m dsh 0.2.2-rc.1 拒绝当前 TUI（启动器 0.19.0 / profile 0.18.0），升级到 0.19.0
+[0;32m[INFO][0m 已安装 @deepseek-harness-tui/dsh-tui@0.19.0，与目标 0.19.0 (0.19.0) 一致
+[0;32m[INFO][0m 安装/更新 @deepseek-harness-tui/dsh-tui@0.19.0 ...
+bun add v1.4.4 (38afee6c8)
+Saved lockfile
+
+installed @deepseek-harness-tui/dsh-tui@0.19.0 with binaries:
+ - dst
+ - dsh-tui
+
+[21.00ms] done
+Progress: resolved 78, reused 80, downloaded 1, added 1, done
+[WARN] Issues with peer dependencies found. Run "pnpm peers check" to list them.
+Done in 15.1s using pnpm v12.4.2
+[0;32m[INFO][0m TUI 已升级并被 dsh 接受 (启动器 0.19.0 / profile 0.19.0)
+[0;32m[INFO][0m dsh CLI: 0.2.2-rc.1
+[0;32m[INFO][0m dsh -> /Users/lanshi/.bun/install/global/node_modules/@deepseek-ai/dsh/lib/bin.js
+[0;32m[INFO][0m dsh-tui -> /Users/lanshi/.bun/install/global/node_modules/@deepseek-harness-tui/dsh-tui/bin/dsh-tui.js
+[0;32m[INFO][0m dst -> /Users/lanshi/.bun/install/global/node_modules/@deepseek-harness-tui/dsh-tui/bin/dsh-tui.js
+[0;32m[INFO][0m 全局 @deepseek-ai 树有        1 个旧列车包（v≠0.2.2-rc.1，被 lock 引用：TUI peer pin 所拴，不删；放宽 pin 后自动清理）
+[0;32m[INFO][0m TUI 启动器: 0.19.0   profile dsh-tui: 0.19.0
+[1;33m[WARN][0m profile 共享 fallback 有       73 个失效链接（目标已不在 bun 全局树中，属历史残留）
+[1;33m[WARN][0m   可选清理: find -L /Users/lanshi/.dsh/profiles/node_modules -maxdepth 3 -type l -delete
+
+--- omp update ---
+[0;32m[INFO][0m 运行 omp update ...
+Current version: 18.18.8
+New version available: 18.19.0
+Downloading patch from 18.18.8 (36.0MB)…
+Patched and verified sha256:d469628ae8b847617087cc987a628868e4cac53deb5f99451c8cfc4eec5e7e8d
+Installing update...
+
+ Updated to 18.19.0 at /Users/lanshi/.bun/bin/omp
+Restart omp to use the new version
+[0;32m[INFO][0m 当前版本: omp/18.19.0
+
+--- cursor-agent ---
+[1;33m[WARN][0m cursor-agent 未安装，跳过
+
+--- npm/npx 指针 ---
+[0;32m[INFO][0m npm 指针已就位: /Users/lanshi/.local/bin/npm
+[0;32m[INFO][0m npx 指针已就位: /Users/lanshi/.local/bin/npx
+[1;33m[WARN][0m 指针首次生效需在当前 shell 执行 'hash -r'
+
+--- npm 残留清理 (纯 bun 校验) ---
+
+==========================================
+  Code Agent CLI 更新完成（1 个环节失败，见下）
+==========================================
+[1;33m[WARN][0m 失败环节:
+[1;33m[WARN][0m   - @oh-my-pi/pi-coding-agent
+
+**3. AI 运维工作区指错到 cwd 仓库**
+
+`_REPO_ROOT=$(git rev-parse --show-toplevel)` + `omp --cwd` 同源。从别的仓库调用本脚本时，日志落进那个仓库、agent 的 `--cwd` 也被锁在那里 —— 它看不到要修的脚本，只能空转（本次会就是这样）。
+
+## 修改的行
+
+| 行 | 改动 | 理由 |
+|---|---|---|
+| 103 | `--cwd "$_SCRIPT_DIR"`（原 `git rev-parse --show-toplevel`） | agent 工作区必须含被修脚本 |
+| 139–143 | 新增 `_SCRIPT_DIR`，`_AI_OPS_DIR="$_SCRIPT_DIR/.ai-ops-log"`（原 `_REPO_ROOT`） | 证据链与脚本同仓，日志不再写进无关仓库 |
+| 1009–1018 | 新增 `_pkg_at_target` | 失败路径判据：全局树 package.json 版本是否已等于目标（tag 时解析一次） |
+| 1034–1035 | 函数入口捕获 `_warn_mark` | 必须在 `check_version_channel` 之前取，否则 mark 已被本条 WARN 抬高（首版写错，测试抓到后改） |
+| 1063–1101 | `bun add` 输出落变量；`EEXIST` + bin 为普通文件 → 挪成 `.bak` 重试一次，成功删备份、失败原样还原；仍失败且 `_pkg_at_target` 成立则 `log_info` 按成功处理，否则 `log_error`/`return 1`；末尾 `AI_OPS_WARN=$_warn_mark` | 修根因（bun 应持有符号链接），并保留真失败信号 |
+| 834–836, 861, 916–917 | `align_dsh_tui_profile` 入口取 mark，两条成功分支还原 | 自愈的 WARN 不算遗留问题 |
+| 1265–1268 | `cursor-agent 未安装` 后 `ai_ops_allow_warn` | 可选第三方二进制，不在托管清单；脚本禁装包，无动作可做 |
+| 1369–1370 | `hash -r` 提示后 `ai_ops_allow_warn` | 纯提示，shim 只影响已解析的命令缓存 |
+
+未改：73 个失效 fallback 链接现已为 0（`dsh plugin add` 已重建，`find -L … -type l` 实测 0 条），属真实信号，保留 WARN；`Blocked 1 postinstall` 无害（`node-pty/prebuilds/darwin-arm64/spawn-helper` 已是 0755）。
+
+## 验证
+
+- `bash -n update-cli-tools.sh` → OK（最终版）。
+- 逻辑沙箱（抽出真实函数 + 桩 `bun`/`dsh`，HOME/PATH 全隔离）：
+  - EEXIST → 挪 bin → 重试成功：`rc=0`、bin 变符号链接、无 `.bak`、`warn_count=0`
+  - 重试仍 EEXIST 但版本已到目标：`rc=0`、独立二进制已还原、`warn_count=0`
+  - 真失败（版本仍旧）：`rc=1`、二进制还原（失败没有被吞）
+  - `align`：plugin add 成功 → `rc=0`/`warn_count=0`；失败 → `rc=1`/`warn_count=1`（信号保留）
+- 未重跑 `update-cli-tools.sh`，未装/删任何包。
+
+**需要你知道的一次副作用**：第一个沙箱只隔离了 `HOME` 没隔离 `PATH`，`clean_stale_binaries` 把真实 `~/.bun/bin/omp` 当成"其它 PATH 目录里的残留"删掉了。已按 bun 标准形态恢复为符号链接 `omp -> ../install/global/node_modules/@oh-my-pi/pi-coding-agent/dist/cli.js`，实测 `omp --version` = `omp/18.19.0`；旧的 `omp.1794…bak`、`omp.lock` 未动。第二个沙箱已改为 `PATH` 也隔离，未再触碰真实树。
+[0;32m[INFO][0m AI 运维(omp) 退出码 0
+/Users/lanshi/scripts/update-cli-tools.sh: line 1384: $'\205\250局残留清理（纯': command not found

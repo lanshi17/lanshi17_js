@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT 多账号一键切换(本地 ST)
 // @namespace    codex-plus
-// @version      1.10.0
+// @version      1.11.0
 // @description  在 chatgpt.com 保存多个账号的 sessionToken(ST),悬浮球/菜单一键切换,支持备份导入导出。新增 Plus 订阅支付链一键生成(菲律宾 PHP 置顶,Stripe init 三步长链,可直跳 pay.openai.com 支付页)。原理:网页登录态 = HttpOnly cookie `__Secure-next-auth.session-token`,用 GM_cookie 删旧写新后刷新。需要 Tampermonkey(GM_cookie 仅 TM 支持)。导入支持任意结构 JSON:账号对象含 sessionToken / refresh_token / access_token 任一字段即可识别。
 // @author       codex_plus
 // @match        https://chatgpt.com/*
@@ -11,6 +11,7 @@
 // @grant        GM_getValue
 // @grant        GM_registerMenuCommand
 // @grant        GM_xmlhttpRequest
+// @connect      chatgpt.com
 // @connect      api.stripe.com
 // @run-at       document-idle
 // @noframes
@@ -82,14 +83,32 @@
  * - 刷新后回读上次切换结果:区分「写入即被服务端拒绝」与「服务端接受后又被吊销」,
  *   两种失败原本都只表现为秒退,现在会直接说明是哪一种
  *
+ * v1.9.0(错误提示补全 + 代码小修)
+ * - subErrMsg 补全 401/403 分支:accessToken 被吊销、账号权限不足各给出可操作提示,不再直接甩原始英文
+ * - inferMerchantPath 改用 Array.includes,可读性一致
+ * - subTip 文案加分隔空格,账号名与说明不再粘连
+ * - buildBothCheckoutUrls 返回值改用对象简写
+ * - runSub 函数缩进统一
+ *
  * v1.8.0(备份/导入/导出优化 + 界面打磨)
  * - 备份可导出为 .json 文件(文件名带本地时间,多次导出不覆盖),剪贴板导出保留;payload 升到 version 2 并带 count
  * - 导入回报「新增 X 个,更新 Y 个」,不再只报总数;支持把文件直接拖到面板上导入;Ctrl/Cmd+Enter 提交
  * - 账号多于一屏时出现搜索框,按子串即时过滤
  * - 面板加宽到 380px、列表高度自适应(52vh 上限),空状态与导入区文案重写;复制 Token 成功给按钮文字反馈
  *
- * v1.10.0
- * - 悬浮球支持鼠标/触控拖拽,自动限制在视口内并记住位置;拖拽不会误触打开面板
+ * v1.10.2(充值链路修复)
+ * - postCheckout 新增 oai-device-id / oai-language 请求头(来自 session statsigContext.deviceId);
+ *   ChatGPT 前端签所有 /backend-api/ 请求时必带,缺失常导致 400/403
+ * - generatePlusLink 顺手拿当前 session deviceId 并透传给 postCheckout
+ * - subErrMsg 修 unusual activity 正则:API 实际返回下划线 unusual_activity,原正则空格版永不命中
+ * - 错误提示补充 HTTP 状态码标注([HTTP 400/401/403/404])、新增 404 分支
+ * - postCheckout 加 credentials: "same-origin" 显式声明,错误 message 格式统一
+ *
+ * v1.10.1(修复切换后会话快速过期)
+ * - readCurrentCookieSet 在捕获时同步保存 expirationDate
+ * - applySwitch 写 cookie 时带上原始 expirationDate;若记录为空或已过期,默认延长 90 天,
+ *   避免写成 session cookie(关标签即失效)
+ * - refreshCurrentSt 续期时一并更新 cookieSet,保持 expirationDate 与实际 token 同步
  */
 (function () {
   "use strict";
@@ -218,13 +237,14 @@
   }
 }
 #cas-backdrop{position:fixed;inset:0;z-index:2147483646;background:transparent}
-#cas-card{position:fixed;top:64px;right:16px;z-index:2147483647;width:380px;background:var(--cas-bg);
-  color:var(--cas-fg);border:1px solid var(--cas-border);border-radius:16px;box-shadow:var(--cas-shadow);overflow:hidden}
+#cas-card{position:fixed;top:64px;right:16px;z-index:2147483647;width:min(380px,100vw - 32px);background:var(--cas-bg);
+  box-sizing:border-box;max-height:calc(100vh - 80px);overflow-y:auto;
+  color:var(--cas-fg);border:1px solid var(--cas-border);border-radius:16px;box-shadow:var(--cas-shadow)}
 #cas-card.is-drop{outline:2px dashed var(--cas-accent);outline-offset:-8px}
 #cas-head{display:flex;align-items:center;justify-content:space-between;gap:8px;
   padding:12px 14px;border-bottom:1px solid var(--cas-border)}
 #cas-title{font-size:14px;font-weight:700}
-#cas-sub{color:var(--cas-muted);font-size:12px;margin-top:2px;max-width:260px;
+#cas-current{color:var(--cas-muted);font-size:12px;margin-top:2px;max-width:260px;
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #cas-close{border:0;background:none;color:var(--cas-muted);font-size:20px;line-height:1;
   cursor:pointer;padding:2px 8px;border-radius:6px;font-family:inherit;flex:none}
@@ -254,13 +274,13 @@
 .cas-btn-del.is-armed{background:var(--cas-danger);border-color:var(--cas-danger);color:#fff}
 .cas-empty{color:var(--cas-muted);padding:18px 14px;line-height:1.8;font-size:12.5px}
 .cas-empty b{color:var(--cas-fg);font-weight:600}
-#cas-foot{display:flex;gap:8px;padding:10px 12px;border-top:1px solid var(--cas-border)}
+#cas-foot{display:flex;flex-wrap:wrap;gap:8px;padding:10px 12px;border-top:1px solid var(--cas-border)}
 #cas-import-view{display:none;padding:10px 12px;border-top:1px solid var(--cas-border)}
 #cas-import-view.is-open{display:block}
-#cas-import-text{width:100%;box-sizing:border-box;height:96px;resize:vertical;padding:8px;
+#cas-import-text,#cas-sub-token{width:100%;box-sizing:border-box;height:96px;resize:vertical;padding:8px;
   border:1px solid var(--cas-border);border-radius:8px;background:var(--cas-chip);color:var(--cas-fg);
   font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace}
-#cas-import-text:focus{outline:none;border-color:var(--cas-accent)}
+#cas-import-text:focus,#cas-sub-token:focus{outline:none;border-color:var(--cas-accent)}
 #cas-import-file{display:none}
 #cas-import-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:8px}
 #cas-launch{--launcher-size:40px;position:fixed;right:20px;bottom:20px;z-index:2147483646;
@@ -288,9 +308,12 @@
 @keyframes cas-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 #cas-sub-view{display:none;padding:10px 12px;border-top:1px solid var(--cas-border)}
 #cas-sub-view.is-open{display:block}
-#cas-sub-view .cas-sub-title{font-weight:700;font-size:13px;margin-bottom:2px}
-#cas-sub-view .cas-sub-tip{color:var(--cas-muted);font-size:11.5px;line-height:1.6;margin-bottom:8px}
-#cas-sub-view .cas-sub-tip b{color:var(--cas-accent)}
+#cas-sub-view .cas-sub-title,#cas-sub-source{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px}
+#cas-sub-view .cas-sub-title{font-weight:700;font-size:13px}
+#cas-sub-source{font-size:12px;overflow-wrap:anywhere}
+#cas-sub-token{display:block;height:58px;margin-bottom:10px}
+#cas-sub-token[hidden]{display:none}
+#cas-sub-proxy{flex:0 1 auto;max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cas-presets{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
 .cas-preset{border:1px solid var(--cas-border);border-radius:8px;background:var(--cas-bg);color:var(--cas-fg);
   padding:4px 10px;font-size:12px;cursor:pointer;font-family:inherit}
@@ -301,11 +324,11 @@
 .cas-sub-custom input{flex:1;min-width:0;padding:5px 8px;border:1px solid var(--cas-border);border-radius:8px;
   background:var(--cas-chip);color:var(--cas-fg);font:12px/1.5 inherit}
 .cas-sub-custom input:focus{outline:none;border-color:var(--cas-accent)}
-#cas-sub-status{font-size:12px;color:var(--cas-muted);min-height:18px;margin-bottom:6px;word-break:break-all}
+#cas-sub-status{font-size:12px;min-height:18px;margin-bottom:6px;overflow-wrap:anywhere}
 #cas-sub-result{display:none;flex-direction:column;gap:6px}
 #cas-sub-result.is-open{display:flex}
 #cas-sub-link{font-size:11.5px;word-break:break-all;color:var(--cas-accent);max-height:54px;overflow-y:auto}
-#cas-sub-actions{display:flex;gap:6px;justify-content:flex-end}
+#cas-sub-actions{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end}
 `;
 
   function injectStyle() {
@@ -367,7 +390,7 @@
     };
   }
   function sessionMatchesAcct(p, acct) {
-    return p.email === acct.email || p.accountId === acct.accountId;
+    return !!((p.email && p.email === acct.email) || (p.accountId && p.accountId === acct.accountId));
   }
 
   const gmList = () =>
@@ -409,14 +432,20 @@
     const numbered = cs.filter((c) => isChunkName(c.name))
       .sort((a, b) => numSuffix(a.name) - numSuffix(b.name));
     const list = numbered.length ? numbered : cs;
-    return list.map((c) => ({ name: c.name, value: c.value, domain: c.domain || location.hostname }));
+    return list.map((c) => ({
+      name: c.name,
+      value: c.value,
+      domain: c.domain || location.hostname,
+      expirationDate: c.expirationDate || null,
+    }));
   }
   // 登录态对上已存账号且浏览器 ST 与存量不一致时静默覆盖(导入旧快照 / ST 滚动续期自愈)
   // 返回更新的账号名;未登录/对不上/一致返回 null,不打扰用户
   async function refreshCurrentSt(candidates) {
     const sess = await fetchSession();
     if (!sess) return null;
-    const st = await readCurrentSt();
+    const cookieSet = await readCurrentCookieSet();
+    const st = cookieSet.map((c) => c.value).join("");
     if (!st) return null;
     const p = parseSession(sess);
     const all = getAccounts();
@@ -429,6 +458,7 @@
         if (changed) upsertAccount(n, {
           st, email: p.email || acct.email, name: p.name || acct.name,
           accountId: p.accountId || acct.accountId, planType: p.planType || acct.planType,
+          cookieSet, // 同步过期时间:旧 cookieSet 里的 expirationDate 已随滚动续期变化
         });
         setActive(n);
         store.set("cas_invalid", false);
@@ -546,15 +576,21 @@
         toast("切换中止:旧会话 cookie 删除失败(" + failed.join(",") + "),未写入新 ST。请手动清除该站 cookie 后重试");
         return false;
       }
-      // 2) 写入 ST。优先按捕获时记录的 cookie 名/域名原样写回(服务端可能已改名);
+      // 2) 写入 ST。优先按捕获时记录的 cookie 名/域名/过期时间原样写回(服务端可能已改名);
       //    老记录只有拼接后的 st 时,按默认名分块写。写入失败必须可见,不能默默烂在半路
       const set = (acct.cookieSet && acct.cookieSet.length) ? acct.cookieSet : null;
       const targets = set || chunkSt(acct.st).map((v, i, arr) => ({
         name: arr.length === 1 ? COOKIE_BASE : COOKIE_BASE + "." + i,
         value: v,
         domain: location.hostname,
+        expirationDate: null,
       }));
+      // 没记录过期时间的(旧存量/兜底写入),默认持久化 90 天,避免写成 session cookie
+      const DEFAULT_EXP = () => Math.floor(Date.now() / 1000) + 90 * 86400;
       for (const c of targets) {
+        const exp = (typeof c.expirationDate === "number" && c.expirationDate > Math.floor(Date.now() / 1000))
+          ? c.expirationDate
+          : DEFAULT_EXP();
         await gmSet({
           name: c.name,
           value: c.value,
@@ -563,6 +599,7 @@
           secure: SECURE,
           httpOnly: true,
           sameSite: "lax",
+          expirationDate: exp,
         });
       }
     } catch (e) {
@@ -704,7 +741,58 @@
   //          3) host 重写 checkout.stripe.com → pay.openai.com → 最终长链
   // 请求体只带 4 个字段,success_url/entry_point/promo_campaign/locale 一律不塞(上游黑名单)。
   // 一次只生成一条:后生成的 checkout 会使先前链接失效。
-  const CHECKOUT_URL = "/backend-api/payments/checkout";
+  const CHECKOUT_URL = "https://chatgpt.com/backend-api/payments/checkout";
+  const DEFAULT_PROXY = "http://127.0.0.1:7890";
+  const proxySetting = () => store.get("cas_sub_proxy", DEFAULT_PROXY);
+
+  // GM 的逐请求代理仅 Firefox + Tampermonkey 5.5.6233 起支持。其他环境不能静默忽略 proxy。
+  function subscriptionProxy(value = proxySetting()) {
+    if (typeof GM_xmlhttpRequest !== "function") throw new Error("请启用 Tampermonkey 网络请求权限");
+    if (value === "browser") return null;
+    const m = /^(https?|socks5):\/\/([a-zA-Z0-9.-]+):(\d{1,5})$/.exec(value);
+    if (!m || +m[3] < 1 || +m[3] > 65535) throw new Error("代理格式应为 http://主机:端口、https://主机:端口 或 socks5://主机:端口");
+    const tm = typeof GM_info !== "undefined" && GM_info.scriptHandler === "Tampermonkey";
+    const [major, minor, build] = (tm && GM_info.version || "").split(".").map(Number);
+    if (!/Firefox\//.test(navigator.userAgent) || !(major > 5 || major === 5 && (minor > 5 || minor === 5 && build >= 6233))) {
+      throw new Error("指定代理需 Firefox + Tampermonkey 5.5.6233 以上。请先配置浏览器代理，再点「代理」输入 browser。");
+    }
+    const proxy = { type: m[1], host: m[2], port: Number(m[3]) };
+    if (proxy.type === "socks5") { proxy.type = "socks"; proxy.proxyDNS = true; }
+    return proxy;
+  }
+
+  function configureProxy() {
+    const input = prompt("订阅代理地址（HTTP、HTTPS 或 SOCKS5）\n已配置浏览器代理可输入 browser。此模式无法检测代理，未配置可能直连。", proxySetting());
+    if (input === null) return;
+    const value = input.trim();
+    try { subscriptionProxy(value); } catch (e) { toast(e.message); return; }
+    store.set("cas_sub_proxy", value);
+    const button = document.getElementById("cas-sub-proxy");
+    if (button) button.textContent = proxyLabel();
+    toast("订阅" + proxyLabel());
+  }
+
+  function proxyLabel() {
+    const value = proxySetting();
+    return "代理: " + (value === "browser" ? "跟随浏览器" : value);
+  }
+
+  function subscriptionRequest(proxy, label, timeout, options) {
+    // redirect:error 会启用 GM fetch 模式，Chrome 不执行原生 timeout。
+    let request, timer;
+    return new Promise((resolve, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error(label + " 请求超时(" + timeout + "ms)，请检查代理"));
+        request?.abort();
+      }, timeout);
+      request = GM_xmlhttpRequest({
+        ...options, ...(proxy && { proxy }), redirect: "error",
+        onload: (res) => resolve({ status: res.status, text: res.responseText }),
+        onerror: () => reject(new Error(label + " 请求失败，请检查订阅代理和网络")),
+        onabort: () => reject(new Error(label + " 请求已取消")),
+      });
+    }).finally(() => clearTimeout(timer));
+  }
   const CANCEL_URL = "https://chatgpt.com/#pricing";
   // OpenAI 嵌在 checkout JS 里的公开 live publishable key,仅响应没带 pk 时兜底
   const DEFAULT_STRIPE_PK = "pk_live_51HOrSwC6h1nxGoI3lTAgRjYVrz4dU3fVOabyCcKR3pbEJguCVAlqCxdxCUvoRh1XWwRacViovU3kLKvpkjh7IqkW00iXQsjo3n";
@@ -725,7 +813,7 @@
     const c = String(country || "").toUpperCase();
     const ie = ["DE", "FR", "IT", "ES", "NL", "BE", "AT", "PT", "IE", "LU", "FI", "GR", "CY",
       "EE", "LV", "LT", "MT", "SK", "SI", "GB", "PH", "JP", "SG", "MY", "TH", "ID", "VN"];
-    return ie.indexOf(c) >= 0 ? "openai_ie" : "openai_llc";
+    return ie.includes(c) ? "openai_ie" : "openai_llc";
   }
 
   function fragmentFromClientSecret(clientSecret, sessionId) {
@@ -772,7 +860,7 @@
     const internal = sid
       ? (entity ? "https://chatgpt.com/checkout/" + entity + "/" + sid : "https://chatgpt.com/checkout/" + sid)
       : "";
-    return { external: external, internal: internal };
+    return { external, internal };
   }
 
   function buildStripeInitBody(pk) {
@@ -797,8 +885,6 @@
     return p.toString();
   }
 
-  // 跨域打 Stripe:优先 GM_xmlhttpRequest(无视同源,需头部 @connect api.stripe.com);
-  // 无 GM 时降级 fetch(大概率 CORS 失败 → 调用方回退 checkout 直链,不致命)。
   // URL 白名单:仅允许 payment_pages init,防页面 XSS 借通道打任意域。
   // 用 URL 解析而非字符串前缀:校验 https + 精确主机名 + 规范化后的精确 pathname。
   // new URL 会折叠 ../,路径穿越后 pathname 变形,正则不匹配即拒。
@@ -812,32 +898,20 @@
       throw new Error("拒绝:非法 Stripe init URL");
     }
   }
-  function stripeFetch(url, headers, body) {
-    return new Promise((resolve, reject) => {
-      try { assertStripeInitUrl(url); }
-      catch (e) { reject(e); return; }
-      if (typeof GM_xmlhttpRequest === "function") {
-        GM_xmlhttpRequest({
-          method: "POST", url: url, headers: headers, data: body, timeout: 15000,
-          onload: (res) => resolve({ status: res.status, text: res.responseText }),
-          onerror: () => reject(new Error("Stripe init 请求失败(网络异常)")),
-          ontimeout: () => reject(new Error("Stripe init 请求超时")),
-        });
-        return;
-      }
-      fetch(url, { method: "POST", headers: headers, body: body })
-        .then((r) => r.text().then((t) => ({ status: r.status, text: t })))
-        .then(resolve, reject);
+  async function stripeFetch(url, headers, body, proxy = subscriptionProxy()) {
+    assertStripeInitUrl(url);
+    return subscriptionRequest(proxy, "Stripe init", 15000, {
+      method: "POST", url, headers, data: body, anonymous: true,
     });
   }
 
-  async function stripeInit(csId, pk) {
+  async function stripeInit(csId, pk, proxy) {
     const url = STRIPE_INIT_BASE + encodeURIComponent(csId) + "/init";
     const headers = {
       "Authorization": "Bearer " + pk,
       "Content-Type": "application/x-www-form-urlencoded",
     };
-    const res = await stripeFetch(url, headers, buildStripeInitBody(pk));
+    const res = await stripeFetch(url, headers, buildStripeInitBody(pk), proxy);
     let data = {};
     try { data = JSON.parse(res.text); } catch (e) { /* 非 JSON 则走失败分支 */ }
     if (res.status !== 200) throw new Error("Stripe init 失败 HTTP " + res.status);
@@ -845,13 +919,13 @@
   }
 
   // checkout 响应 → 长链;Stripe init 失败不致命,回退旧版直链(至少不比 checkout 原生差)
-  async function buildLongLinkUrls(data, country) {
+  async function buildLongLinkUrls(data, country, proxy = subscriptionProxy()) {
     const base = buildBothCheckoutUrls(data, country);
     const sid = (data && (data.checkout_session_id || "").trim()) || extractSessionIdFromAnyUrl(data);
     if (!sid) return base;
     const pk = (data && (data.publishable_key || "").trim()) || DEFAULT_STRIPE_PK;
     try {
-      const sd = await stripeInit(sid, pk);
+      const sd = await stripeInit(sid, pk, proxy);
       let hosted = sd.stripe_hosted_url || sd.hosted_url || sd.url || "";
       if (!hosted) {
         const frag = fragmentFromClientSecret(data.client_secret, sid);
@@ -871,57 +945,77 @@
       ? navigator.languages : [navigator.language || "en-US"];
     return ls.map((l, i) => (i === 0 ? l : l + ";q=" + (1 - i * 0.1).toFixed(1))).join(",");
   }
-  async function postCheckout(body, accessToken, timeoutMs) {
-    timeoutMs = timeoutMs || 30000;
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-    let text = "";
+  async function postCheckout(body, accessToken, timeoutMs = 30000, { deviceId, proxy = subscriptionProxy(), anonymous = false } = {}) {
+    const headers = {
+      "Authorization": "Bearer " + accessToken,
+      "Content-Type": "application/json",
+      "Accept-Language": buildAcceptLanguage(),
+    };
+    if (deviceId) {
+      headers["oai-device-id"] = deviceId;
+      headers["oai-language"] = navigator.language || "en-US";
+    }
+    const { status, text } = await subscriptionRequest(proxy, "checkout", timeoutMs, {
+      method: "POST", url: CHECKOUT_URL, headers, data: JSON.stringify(body), anonymous,
+    });
+    if (status < 200 || status >= 300) throw new Error("HTTP " + status + " " + text.slice(0, 400));
+    try { return JSON.parse(text); } catch (e) { throw new Error("checkout 未返回 JSON，请检查代理或登录状态"); }
+  }
+
+  function extractSubToken(text) {
+    if (/^[\w-]+\.[\w-]+\.[\w-]+$/.test(text)) return text;
+    let obj;
+    try { obj = JSON.parse(text); } catch (e) {
+      try { obj = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)); }
+      catch (e2) { return ""; }
+    }
+    const token = pickStr(obj, ["accessToken", "access_token"]).trim();
+    return token.length > 20 && !/\s/.test(token) ? token : "";
+  }
+
+  function subTokenHint(token) {
+    const label = "已保存订阅 Token";
     try {
-      const r = await fetch(CHECKOUT_URL, {
-        method: "POST",
-        headers: {
-          "Authorization": "Bearer " + accessToken,
-          "Content-Type": "application/json",
-          "Accept-Language": buildAcceptLanguage(),
-        },
-        body: JSON.stringify(body),
-        signal: ctrl.signal,
+      const payload = JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+      if (payload.exp) return label + " · 到期 " + new Date(payload.exp * 1000).toLocaleDateString("zh-CN");
+    } catch (e) { /* 非 JWT 无到期提示 */ }
+    return label;
+  }
+
+  async function generatePlusLink(country, currency, preferName, pastedToken = "", proxy = subscriptionProxy()) {
+    // 粘贴模式只用 Bearer，不读取当前会话，也不携带浏览器账号的 cookie。
+    const acct = !pastedToken && preferName && getAccounts()[preferName];
+    let token = pastedToken || acct?.accessToken, deviceId;
+    let anonymous = true;
+    if (!token || (!pastedToken && preferName === getActive())) {
+      const { status, text } = await subscriptionRequest(proxy, "读取会话", 5000, {
+        method: "GET", url: "https://chatgpt.com/api/auth/session", nocache: true,
       });
-      text = await r.text();
-      if (!r.ok) throw new Error("checkout 失败 HTTP " + r.status + ":" + text.slice(0, 300));
-    } catch (e) {
-      if (ctrl.signal.aborted) throw new Error("checkout 请求超时(" + timeoutMs + "ms)");
-      throw e;
-    } finally {
-      clearTimeout(timer);
+      let sess;
+      if (status === 200) {
+        try { sess = JSON.parse(text); } catch (e) { /* 已存账号仍可用 */ }
+      }
+      const current = parseSession(sess);
+      const matches = !preferName || (acct && current && sessionMatchesAcct(current, acct));
+      if (!token) {
+        if (!matches) {
+          throw new Error("所选账号缺少 accessToken，请先切换到该账号并保存，或粘贴其 Session JSON");
+        }
+        token = sess && sess.user && sess.accessToken;
+      }
+      if (!token) throw new Error("请登录或粘贴含 accessToken 的 Session JSON");
+      if (matches) {
+        anonymous = false;
+        deviceId = sess?.statsigContext?.deviceId;
+      }
     }
-    let data = {};
-    try { data = JSON.parse(text); } catch (e) { /* 非 JSON 则返回空对象 */ }
-    return data;
-  }
-
-  // 取 accessToken(仅内存,不落盘):指定账号有存货先用它(可给非当前登录账号生成);
-  // 否则用当前浏览器登录态。
-  async function resolveSubToken(preferName) {
-    if (preferName) {
-      const acct = getAccounts()[preferName];
-      if (acct && acct.accessToken) return acct.accessToken;
-    }
-    const sess = await fetchSession();
-    const t = sess && sess.accessToken;
-    if (!t) throw new Error("没有拿到 accessToken:当前未登录,且所选账号未存 access_token(导入含 access_token 的 JSON 或先登录保存)");
-    return t;
-  }
-
-  async function generatePlusLink(country, currency, preferName) {
-    const token = await resolveSubToken(preferName);
     const data = await postCheckout({
       plan_name: "chatgptplusplan",
       checkout_ui_mode: "hosted",
-      billing_details: { country: country, currency: currency },
+      billing_details: { country, currency },
       cancel_url: CANCEL_URL,
-    }, token);
-    const urls = await buildLongLinkUrls(data, country);
+    }, token, 30000, { deviceId, proxy, anonymous });
+    const urls = await buildLongLinkUrls(data, country, proxy);
     if (!urls.external && !urls.internal) {
       throw new Error("响应里没有有效的链接。响应字段:" + Object.keys(data || {}).join(","));
     }
@@ -981,7 +1075,7 @@
       btnCopy.onclick = async () => { if (await copyToken(name)) flashDone(btnCopy); };
       row.appendChild(btnCopy);
     }
-    // 该行账号的 accessToken(有存货则用它)生成 Plus 支付链;无存货则回退当前登录态
+    // 行内订阅只使用该账号的凭证。
     const btnSub = el("button", "cas-btn", "订阅");
     btnSub.dataset.act = "sub";
     btnSub.dataset.name = name;
@@ -1021,7 +1115,7 @@
       '<div id="cas-backdrop"></div>' +
       '<div id="cas-card">' +
         '<div id="cas-head">' +
-          '<div><div id="cas-title">账号切换</div><div id="cas-sub"></div></div>' +
+          '<div><div id="cas-title">账号切换</div><div id="cas-current"></div></div>' +
           '<button id="cas-close" title="关闭 (Esc)">×</button>' +
         "</div>" +
         '<div id="cas-tools"><input id="cas-search" type="search" placeholder="搜索账号…" autocomplete="off"></div>' +
@@ -1036,15 +1130,17 @@
           '<input id="cas-import-file" type="file" accept=".json,.txt,application/json,text/plain" multiple>' +
         "</div>" +
         '<div id="cas-sub-view">' +
-          '<div class="cas-sub-title">Plus 订阅支付链</div>' +
-          '<div class="cas-sub-tip" id="cas-sub-tip"></div>' +
+          '<div class="cas-sub-title">Plus 订阅支付链<button id="cas-sub-proxy" class="cas-btn"></button></div>' +
+          '<div id="cas-sub-source"><label id="cas-sub-tip" for="cas-sub-token"></label>' +
+            '<button id="cas-sub-clear" class="cas-btn cas-btn-del">清除 Token</button></div>' +
+          '<textarea id="cas-sub-token" autocomplete="off" spellcheck="false" placeholder="可粘贴 Session JSON 或裸 accessToken，生成时仅保存 Token"></textarea>' +
           '<div class="cas-presets" id="cas-sub-presets"></div>' +
           '<div class="cas-sub-custom">' +
             '<input id="cas-sub-country" maxlength="2" placeholder="国家 PH" title="ISO 3166-1 两位国家码">' +
             '<input id="cas-sub-currency" maxlength="3" placeholder="币种 PHP" title="ISO 4217 三位币种码">' +
             '<button id="cas-sub-custom-ok" class="cas-btn">生成</button>' +
           "</div>" +
-          '<div id="cas-sub-status"></div>' +
+          '<div id="cas-sub-status" role="status">生成新链接会使该账号的旧链接失效。</div>' +
           '<div id="cas-sub-result"><div id="cas-sub-link"></div>' +
           '<div id="cas-sub-actions">' +
             '<button id="cas-sub-copy" class="cas-btn">复制链接</button>' +
@@ -1063,7 +1159,7 @@
 
     const all = getAccounts();
     const active = getActive();
-    wrap.querySelector("#cas-sub").textContent = active
+    wrap.querySelector("#cas-current").textContent = active
       ? "当前:" + active
       : "未跟踪登录态(切换或捕获后显示)";
     const list = wrap.querySelector("#cas-list");
@@ -1154,14 +1250,35 @@
     const subStatus = wrap.querySelector("#cas-sub-status");
     const subResult = wrap.querySelector("#cas-sub-result");
     const subLink = wrap.querySelector("#cas-sub-link");
-    const subAccount = (opts && opts.subAccount) || getActive() || "";
-    const subAcct = subAccount ? getAccounts()[subAccount] : null;
-    const hasToken = !!(subAcct && subAcct.accessToken);
-    // 文案走 textContent(账号名来自外部 JSON,不能拼 HTML)
-    subTip.textContent = "目标账号:" + (subAccount || "(当前登录态)") +
-      (hasToken ? "(用已存 access_token)" : "(用当前登录态)") +
-      " · 一次只生成一条,新链会使旧链失效 · 菲律宾 PH/PHP 置顶";
+    const rowAccount = (opts && opts.subAccount) || "";
+    const subAccount = rowAccount || active || "";
+    const tokenInput = wrap.querySelector("#cas-sub-token");
+    const clearToken = wrap.querySelector("#cas-sub-clear");
+    const proxyButton = wrap.querySelector("#cas-sub-proxy");
+    proxyButton.textContent = proxyLabel();
+    proxyButton.onclick = configureProxy;
+    let savedToken = rowAccount ? "" : store.get("cas_sub_token", "");
+    tokenInput.hidden = !!rowAccount;
+    function refreshSource() {
+      clearToken.hidden = !savedToken;
+      subTip.textContent = savedToken ? subTokenHint(savedToken) : "订阅账号: " + (subAccount || "当前登录账号");
+    }
+    refreshSource();
+    tokenInput.oninput = () => {
+      subResult.classList.remove("is-open");
+      subStatus.textContent = "";
+      if (tokenInput.value.trim()) subTip.textContent = "将使用新粘贴的 Token";
+      else refreshSource();
+    };
+    clearToken.onclick = () => {
+      savedToken = tokenInput.value = "";
+      store.set("cas_sub_token", "");
+      refreshSource();
+      subResult.classList.remove("is-open");
+      subStatus.textContent = "已清除订阅 Token";
+    };
     const setBusy = (busy) => {
+      tokenInput.disabled = clearToken.disabled = proxyButton.disabled = busy;
       subPresets.querySelectorAll("button").forEach((b) => { b.disabled = busy; });
       wrap.querySelector("#cas-sub-custom-ok").disabled = busy;
     };
@@ -1182,42 +1299,73 @@
     const SUB_COOLDOWN_MS = 15000;
     function subErrMsg(e) {
       const raw = ((e && e.message) || String(e));
-      if (/unusual activity/i.test(raw)) {
-        return "OpenAI 风控拦截(非脚本 bug):" +
-          "① 别连点——每次生成都会使旧链失效且计入风控;② 出口 IP 尽量与所选国家一致(PH 链最好挂 PH IP);" +
-          "③ 换个区(US 兜底)或过 10–30 分钟再试;④ 急用直接去官网升级页手动订阅。" +
-          "原始返回:" + raw;
+      // OpenAI 返回的是 {"detail":"unusual_activity"} 或 {"detail":"unusual activity"}(下划线/空格均有)
+      if (/unusual[_ ]activity/i.test(raw)) {
+        return "OpenAI 风控拦截(HTTP 400 unusual_activity)。" +
+          "①已有 PH 代理但还是拦:代理 IP 属已知 VPN/机房池,换住宅 IP 或等 10–30 分钟再试。" +
+          "②连点会让旧链失效且累计计数,每次至少隔 15 秒。" +
+          "③换别的区(US/JP/DE)试试看;急用直接去官网升级页手动订阅。" +
+          "原始:" + raw.slice(0, 200);
       }
-      return "生成失败:" + raw;
+      // 把 HTTP 状态码拎出来单独说
+      const httpM = raw.match(/HTTP (\d{3})/);
+      const status = httpM ? " [HTTP " + httpM[1] + "]" : "";
+      if (/401|unauthorized/i.test(raw)) {
+        if (savedToken) return "订阅 Token 已失效" + status + "，请重新粘贴最新的 Session JSON。";
+        return "accessToken 已失效" + status + ":服务端吊销了它(刷新/重新登录/NextAuth 滚动续期都会即时作废旧 token)。" +
+          "请在目标账号登录状态下重新点「保存当前账号」,立刻用立刻生成。";
+      }
+      if (/403|forbidden/i.test(raw)) {
+        return "账号权限不足或被风控" + status + ":换账号/IP 再试;若账号从未开启过 Plus 也可能触发。";
+      }
+      if (/404/i.test(raw)) {
+        return "checkout 端点 404" + status + ":OpenAI 可能调整了支付 API 路径,请等脚本更新。原始:" + raw.slice(0, 200);
+      }
+      return "生成失败" + status + ":" + raw;
     }
-     const runSub = async (country, currency) => {
-       country = String(country || "").trim().toUpperCase();
-       currency = String(currency || "").trim().toUpperCase();
-       if (!/^[A-Z]{2}$/.test(country) || !/^[A-Z]{3}$/.test(currency)) {
-         subStatus.textContent = "国家填 2 位字母(如 PH),币种填 3 位字母(如 PHP)";
-         return;
-       }
+    const runSub = async (country, currency) => {
+      country = String(country || "").trim().toUpperCase();
+      currency = String(currency || "").trim().toUpperCase();
+      if (!/^[A-Z]{2}$/.test(country) || !/^[A-Z]{3}$/.test(currency)) {
+        subStatus.textContent = "国家填 2 位字母(如 PH),币种填 3 位字母(如 PHP)";
+        return;
+      }
+      const raw = rowAccount ? "" : tokenInput.value.trim();
+      const token = raw ? extractSubToken(raw) : savedToken;
+      if (raw && !token) {
+        subStatus.textContent = "找不到有效的 accessToken，请检查 Session JSON 或裸 JWT。";
+        tokenInput.focus();
+        return;
+      }
+      let proxy;
+      try { proxy = subscriptionProxy(); } catch (e) { subStatus.textContent = e.message; return; }
       const waitMs = SUB_COOLDOWN_MS - (Date.now() - store.get("cas_sub_last_at", 0));
       if (waitMs > 0) {
         subStatus.textContent = "点太快了,等 " + Math.ceil(waitMs / 1000) + " 秒再试(防 OpenAI 风控计数)";
         return;
       }
+      if (raw) {
+        savedToken = token;
+        store.set("cas_sub_token", token);
+        tokenInput.value = "";
+        refreshSource();
+      }
       store.set("cas_sub_last_at", Date.now());
-       setBusy(true);
-       subResult.classList.remove("is-open");
-       subStatus.textContent = "生成中:" + country + "/" + currency + " → checkout → Stripe init 长链…";
-       try {
-         const urls = await generatePlusLink(country, currency, subAccount);
-         const url = urls.external || urls.internal;
-         subStatus.textContent = "已生成(" + country + "/" + currency + ")" +
-           (urls.external ? ":pay.openai.com 长链,干净环境可开" : ":chatgpt.com 内部链,需当前登录态");
-         showResult(url);
-       } catch (e) {
+      setBusy(true);
+      subResult.classList.remove("is-open");
+      subStatus.textContent = "生成中:" + country + "/" + currency + " → checkout → Stripe init 长链…";
+      try {
+        const urls = await generatePlusLink(country, currency, subAccount, token, proxy);
+        const url = urls.external || urls.internal;
+        subStatus.textContent = "已生成(" + country + "/" + currency + ")" +
+          (urls.external ? ":pay.openai.com 长链,干净环境可开" : ":chatgpt.com 内部链,需当前登录态");
+        showResult(url);
+      } catch (e) {
         subStatus.textContent = subErrMsg(e);
-       } finally {
-         setBusy(false);
-       }
-     };
+      } finally {
+        setBusy(false);
+      }
+    };
     for (const p of SUB_PRESETS) {
       const b = el("button", "cas-preset" + (p.ph ? " is-ph" : ""), p.label);
       b.title = p.country + "/" + p.currency;
@@ -1227,11 +1375,14 @@
     wrap.querySelector("#cas-sub-custom-ok").onclick = () =>
       runSub(wrap.querySelector("#cas-sub-country").value, wrap.querySelector("#cas-sub-currency").value);
     const showSub = (show) => subView.classList.toggle("is-open", show);
-    wrap.querySelector("#cas-sub").onclick = () => showSub(!subView.classList.contains("is-open"));
+    wrap.querySelector("#cas-sub").onclick = () => {
+      if (rowAccount) panel({ sub: true });
+      else showSub(!subView.classList.contains("is-open"));
+    };
     // 行内「订阅」点进来:直接展开;是菲律宾偏好则一步直达生成,免二次点击
     if (opts && opts.sub) {
       showSub(true);
-      if (store.get("cas_sub_ph_auto", true)) runSub("PH", "PHP");
+      if (rowAccount && store.get("cas_sub_ph_auto", true)) runSub("PH", "PHP");
     }
 
     document.addEventListener("keydown", escClose);
@@ -1363,13 +1514,14 @@
       GM_registerMenuCommand("📥 导入账号(JSON / ST)", () => panel({ import: true }));
       GM_registerMenuCommand("💾 导出备份到文件(JSON)", exportBackupToFile);
       GM_registerMenuCommand("📤 导出备份(复制 JSON)", exportBackup);
-      GM_registerMenuCommand("💳 订阅 Plus(菲律宾 PHP 一键直达)", () => panel({ sub: true }));
+      GM_registerMenuCommand("订阅 Plus（账号或粘贴 Token）", () => panel({ sub: true }));
+      GM_registerMenuCommand("设置订阅代理", configureProxy);
       GM_registerMenuCommand("🫥 显示/隐藏悬浮球", () => {
         store.set("cas_hide_launcher", !store.get("cas_hide_launcher", false));
         launcher();
         toast(store.get("cas_hide_launcher", false) ? "悬浮球已隐藏(菜单可重新开启)" : "悬浮球已显示");
       });
-      GM_registerMenuCommand("🇵🇭 开/关行内订阅自动直连(PH/PHP)", () => {
+      GM_registerMenuCommand("开/关行内订阅自动生成(PH/PHP)", () => {
         store.set("cas_sub_ph_auto", !store.get("cas_sub_ph_auto", true));
         toast(store.get("cas_sub_ph_auto", true) ? "行内「订阅」点开即自动生成 PH/PHP" : "行内「订阅」点开后手动选区");
       });

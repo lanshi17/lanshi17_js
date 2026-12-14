@@ -78,7 +78,6 @@ test("S5 stripeInit: headers 不含 User-Agent", async () => {
   const sb = createSandbox(SCRIPT, {
     sessionHandler: () => validSession,
     checkoutHandler: () => ({ data: checkoutOk() }),
-    setXhrHandler: true,
   });
   sb.setXhrHandler(() => ({
     status: 200,
@@ -86,8 +85,17 @@ test("S5 stripeInit: headers 不含 User-Agent", async () => {
   }));
   const urls = await sb.cas.generatePlusLink("PH", "PHP");
   assert.ok(urls.external.includes("pay.openai.com"));
-  assert.equal(sb.xhrCalls.length, 1);
-  const headerKeys = Object.keys(sb.xhrCalls[0].headers).map((k) => k.toLowerCase());
+  assert.deepEqual(sb.xhrCalls.map((c) => c.url), [
+    "https://chatgpt.com/api/auth/session", "https://chatgpt.com/backend-api/payments/checkout",
+    "https://api.stripe.com/v1/payment_pages/cs_live_x/init",
+  ]);
+  for (const c of sb.xhrCalls) {
+    assert.deepEqual({ ...c.proxy }, { type: "http", host: "127.0.0.1", port: 7890 });
+  }
+  assert.equal(sb.xhrCalls[1].headers["oai-device-id"], "d1");
+  assert.equal(sb.xhrCalls[1].headers.Authorization, "Bearer at-valid");
+  assert.equal(sb.xhrCalls[2].headers.Authorization, "Bearer pk_x");
+  const headerKeys = Object.keys(sb.xhrCalls[2].headers).map((k) => k.toLowerCase());
   assert.ok(!headerKeys.includes("user-agent"));
 });
 
@@ -113,12 +121,12 @@ test("S7 postCheckout: Accept-Language 跟随 navigator.languages", async () => 
   const sb = createSandbox(SCRIPT, { checkoutHandler: () => ({ data: {} }) });
   sb.setNavigator("ja", ["ja", "en-US"]);
   await sb.cas.postCheckout({}, "tok");
-  assert.equal(sb.fetchCalls.at(-1).init.headers["Accept-Language"], "ja,en-US;q=0.9");
+  assert.equal(sb.xhrCalls.at(-1).headers["Accept-Language"], "ja,en-US;q=0.9");
 
   const sb2 = createSandbox(SCRIPT, { checkoutHandler: () => ({ data: {} }) });
   sb2.setNavigator("zh-CN", ["zh-CN"]);
   await sb2.cas.postCheckout({}, "tok");
-  assert.equal(sb2.fetchCalls.at(-1).init.headers["Accept-Language"], "zh-CN");
+  assert.equal(sb2.xhrCalls.at(-1).headers["Accept-Language"], "zh-CN");
 });
 
 // ---------- S8:checkout 超时 ----------
@@ -127,6 +135,7 @@ test("S8 postCheckout: 挂起请求按注入超时 reject", async () => {
   const t0 = Date.now();
   await assert.rejects(() => sb.cas.postCheckout({}, "tok", 100), /超时/);
   assert.ok(Date.now() - t0 < 1000);
+  assert.equal(sb.xhrCalls[0].aborted, true);
 });
 
 // ---------- S9:冷却跨面板持久 ----------
@@ -137,15 +146,98 @@ test("S9 runSub: 冷却在 store 持久,重开面板仍被拦", async () => {
   });
   sb.setXhrHandler(() => ({ status: 200, responseText: JSON.stringify({ stripe_hosted_url: "https://checkout.stripe.com/c/pay/cs_live_x#fidok" }) }));
   sb.cas.panel({ sub: true });
-  await waitFor(() => sb.fetchCalls.some((c) => c.url === "/backend-api/payments/checkout"));
-  await sleep(20);
-  // 关闭并重新打开面板,再触发一次
+  await sb.getElement("cas-sub-presets").children[0].onclick();
   sb.cas.panel({ sub: true });
-  await sleep(20);
-  const checkoutCount = sb.fetchCalls.filter((c) => c.url === "/backend-api/payments/checkout").length;
+  await sb.getElement("cas-sub-presets").children[0].onclick();
+  const checkoutCount = sb.xhrCalls.filter((c) => c.url === "https://chatgpt.com/backend-api/payments/checkout").length;
   assert.equal(checkoutCount, 1);
   const statusText = sb.getElementText("cas-sub-status");
   assert.ok(statusText.includes("等") && statusText.includes("秒"));
+});
+
+test("订阅代理: 旧版油猴、Chromium 和非法端口均不能静默直连", async () => {
+  for (const opts of [{ tmVersion: "5.5.6232" }, { userAgent: "Chrome/136" },
+    { gmValues: { cas_sub_proxy: "http://localhost:65536" } }]) {
+    const sb = createSandbox(SCRIPT, opts);
+    sb.cas.panel({ sub: true });
+    await sb.getElement("cas-sub-presets").children[0].onclick();
+    assert.match(sb.getElementText("cas-sub-status"), /代理/);
+    assert.equal(sb.gmGetValue("cas_sub_last_at"), undefined);
+    assert.equal(sb.xhrCalls.length, 0);
+    assert.deepEqual(sb.fetchCalls.map((r) => r.url), ["/api/auth/session"]); // 仅启动探测
+  }
+});
+
+test("订阅代理: 明确选择 browser 可沿用浏览器规则，代理断开不重试或改用 fetch", async () => {
+  const sb = createSandbox(SCRIPT, { userAgent: "Chrome/136", promptAnswer: "browser",
+    sessionHandler: () => validSession, checkoutHandler: () => { throw new Error("proxy down"); } });
+  sb.cas.panel({ sub: true });
+  sb.getElement("cas-sub-proxy").click();
+  await sb.getElement("cas-sub-presets").children[0].onclick();
+  assert.match(sb.getElementText("cas-sub-status"), /检查订阅代理/);
+  assert.equal(sb.xhrCalls.length, 2);
+  assert.ok(sb.xhrCalls.every((c) => !("proxy" in c)));
+  assert.deepEqual(sb.fetchCalls.map((r) => r.url), ["/api/auth/session"]);
+});
+
+test("粘贴 Session: SOCKS5 经代理解析域名，不读取登录态、不导入 ST，清除后不复用", async () => {
+  const sb = createSandbox(SCRIPT, { promptAnswer: "socks5://localhost:1080",
+    checkoutHandler: () => ({ data: checkoutOk() }), xhrHandler: () => ({ status: 400, responseText: "{}" }) });
+  const token = "abc." + btoa('{"exp":1893456000}').replace(/=/g, "") + ".xyz";
+  sb.cas.panel();
+  sb.getElement("cas-sub").click();
+  assert.ok(sb.getElement("cas-sub-view").classList.contains("is-open"));
+  sb.getElement("cas-sub-proxy").click();
+  sb.getElement("cas-sub-token").value = JSON.stringify({ sessionToken: "not-for-storage", nested: { access_token: token } });
+  await sb.getElement("cas-sub-presets").children[0].onclick();
+  assert.equal(sb.xhrCalls.length, 2);
+  for (const c of sb.xhrCalls) {
+    assert.deepEqual({ ...c.proxy }, { type: "socks", host: "localhost", port: 1080, proxyDNS: true });
+    assert.equal(c.anonymous, true);
+  }
+  assert.equal(sb.xhrCalls[0].headers.Authorization, "Bearer " + token);
+  assert.equal(sb.getElementText("cas-sub-link"), checkoutOk().url);
+  assert.deepEqual(Object.keys(sb.cas.accounts()), []);
+  assert.equal(sb.gmGetValue("cas_sub_token"), token);
+  sb.cas.panel({ sub: true });
+  assert.match(sb.getElementText("cas-sub-tip"), /到期/);
+  sb.getElement("cas-sub-clear").click();
+  assert.equal(sb.gmGetValue("cas_sub_token"), "");
+  assert.match(sb.getElementText("cas-sub-tip"), /当前登录账号/);
+});
+
+test("粘贴覆盖: 非法输入不回退已存 Token，裸 JWT 覆盖后提示重新粘贴 401", async () => {
+  const sb = createSandbox(SCRIPT, { gmValues: { cas_sub_token: "old" },
+    checkoutHandler: () => ({ status: 401, data: {} }) });
+  sb.cas.panel({ sub: true });
+  const input = sb.getElement("cas-sub-token"), generate = sb.getElement("cas-sub-presets").children[0];
+  input.value = '{"sessionToken":"wrong"}';
+  await generate.onclick();
+  assert.match(sb.getElementText("cas-sub-status"), /找不到/);
+  assert.equal(sb.xhrCalls.length, 0);
+  input.value = "new.token.value";
+  await generate.onclick();
+  assert.equal(sb.xhrCalls[0].headers.Authorization, "Bearer new.token.value");
+  assert.match(sb.getElementText("cas-sub-status"), /重新粘贴/);
+});
+
+test("行内订阅: 忽略粘贴缓存，缺凭证时不替其他登录账号生成", async () => {
+  const sb = createSandbox(SCRIPT, { sessionHandler: () => validSession,
+    gmValues: { cas_sub_token: "paste", cas_accounts: { A: { accessToken: "row" }, B: { email: "other@example.com" } } },
+    checkoutHandler: () => ({ data: checkoutOk() }) });
+  sb.cas.panel({ sub: true, subAccount: "A" });
+  await waitFor(() => sb.getElementText("cas-sub-status").includes("已生成"));
+  assert.equal(sb.xhrCalls[0].headers.Authorization, "Bearer row");
+  assert.equal(sb.xhrCalls[0].anonymous, true);
+  await assert.rejects(sb.cas.generatePlusLink("PH", "PHP", "B"), /所选账号缺少/);
+  assert.equal(sb.xhrCalls.filter((c) => c.url.endsWith("/checkout")).length, 1);
+});
+
+test("行内订阅: 缺失的工作区 ID 不能匹配另一个账号", async () => {
+  const sb = createSandbox(SCRIPT, { sessionHandler: () => ({ ...validSession, account: {} }),
+    gmValues: { cas_accounts: { B: { email: "other@example.com", accountId: "" } } } });
+  await assert.rejects(sb.cas.generatePlusLink("PH", "PHP", "B"), /所选账号缺少/);
+  assert.ok(!sb.xhrCalls.some((c) => c.method === "POST"));
 });
 
 // ---------- S10:stripeFetch URL 必须经 URL 解析 ----------

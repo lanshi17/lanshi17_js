@@ -46,6 +46,7 @@ function makeElement(tag) {
   node.appendChild = (child) => { node.children.push(child); child.isConnected = true; return child; };
   node.click = () => { node.clicked = (node.clicked || 0) + 1; if (typeof node.onclick === "function") node.onclick(); };
   node.append = (...cs) => cs.forEach((c) => node.appendChild(c));
+  node.focus = () => { node.focused = true; };
   node.remove = () => { node.isConnected = false; };
   function walk(fn) {
     if (!node.isConnected) return undefined;
@@ -138,6 +139,7 @@ export function createSandbox(scriptPath, opts = {}) {
   };
 
   const navigatorShim = {
+    userAgent: opts.userAgent || "Firefox/140.0",
     language: opts.navigatorLanguage || "zh-CN",
     languages: opts.navigatorLanguages || ["zh-CN"],
     clipboard: { writeText: () => Promise.resolve() },
@@ -172,11 +174,6 @@ export function createSandbox(scriptPath, opts = {}) {
         const j = sessionHandler ? await sessionHandler() : null;
         return jsonResponse(j);
       }
-      if (url === "/backend-api/payments/checkout") {
-        if (!checkoutHandler) return new Promise(() => {});
-        const r = await checkoutHandler(init);
-        return jsonResponse(r.data, r.status || 200);
-      }
       return new Promise(() => {}); // 未知 URL:挂起,不静默成功
     }
   }
@@ -198,12 +195,14 @@ export function createSandbox(scriptPath, opts = {}) {
     location: locationShim,
     fetch: fetchShim,
     crypto: webcrypto,
+    atob,
+    GM_info: { scriptHandler: "Tampermonkey", version: opts.tmVersion || "5.5.6233" },
     AbortController,
     URL: URLShim,
     URLSearchParams: nodeUrl.URLSearchParams,
     setTimeout, clearTimeout,
     console,
-    prompt: (...args) => { promptCalls.push(args); return null; },
+    prompt: (...args) => { promptCalls.push(args); return opts.promptAnswer ?? null; },
     GM_getValue: (k) => gmStore.has(k) ? gmStore.get(k) : undefined,
     GM_setValue: (k, v) => { gmStore.set(k, v); },
     GM_cookie: {
@@ -218,11 +217,18 @@ export function createSandbox(scriptPath, opts = {}) {
     GM_registerMenuCommand: (label, fn) => menuCommands.push({ label, fn }),
     GM_xmlhttpRequest: (details) => {
       xhrCalls.push(details);
-      if (!xhrHandler) { details.onerror && details.onerror(new Error("no handler")); return; }
-      Promise.resolve()
-        .then(() => xhrHandler(details))
-        .then((r) => details.onload({ status: r.status, responseText: r.responseText }))
-        .catch((e) => details.onerror && details.onerror(e));
+      Promise.resolve().then(async () => {
+        if (details.url === "https://chatgpt.com/api/auth/session") {
+          return { status: 200, responseText: JSON.stringify(sessionHandler ? await sessionHandler() : null) };
+        }
+        if (details.url === "https://chatgpt.com/backend-api/payments/checkout" && checkoutHandler) {
+          const r = await checkoutHandler(details);
+          return { status: r.status || 200, responseText: JSON.stringify(r.data) };
+        }
+        if (!xhrHandler) throw new Error("no handler");
+        return xhrHandler(details);
+      }).then(details.onload, details.onerror);
+      return { abort: () => { details.aborted = true; details.onabort(); } };
     },
   };
   const gmStore = new Map(Object.entries(opts.gmValues || {}));
