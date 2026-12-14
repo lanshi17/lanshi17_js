@@ -57,11 +57,20 @@ const MUTANTS = [
     old: 'const t = String(q || "").trim().toLowerCase();',
     now: 'const t = String(q || "").trim();' },
   { id: "M15", desc: "导入新增/更新计数互换",
-    old: 'if (before[key]) updated++; else added++;',
-    now: 'if (before[key]) added++; else updated++;' },
+    old: 'if (existed) updated++; else added++;',
+    now: 'if (existed) added++; else updated++;' },
   { id: "M16", desc: "列表渲染忽略搜索词",
-    old: 'const shown = filterNames(names, q);',
+    old: 'const shown = filterNames(names, q, all);',
     now: 'const shown = names;' },
+  { id: "M17", desc: "导入丢弃 cookieSet(备份往返退化)",
+    old: 'planType: f.planType, cookieSet: f.cookieSet, addedAt: f.addedAt,',
+    now: 'planType: f.planType, cookieSet: [], addedAt: f.addedAt,' },
+  { id: "M18", desc: "不从 session.account.id 提取工作区 UUID",
+    old: '(acctObj && typeof acctObj.id === "string" ? acctObj.id : "");',
+    now: '"";' },
+  { id: "M19", desc: "多行 JSONL 只导入第一行",
+    old: 'if (items.length) parsed = items.length === 1 ? items[0] : items;',
+    now: 'if (items.length) parsed = items[0];' },
 ];
 
 const sha256 = (s) => crypto.createHash("sha256").update(s).digest("hex");

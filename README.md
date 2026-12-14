@@ -19,9 +19,8 @@ Tampermonkey(油猴)用户脚本集合。GitHub:https://github.com/lanshi17 有a
 原 `chatgpt-plus-pay.user.js` 已合并，不再单独维护。请停用旧脚本，更新切换脚本并允许访问 `chatgpt.com` 和 `api.stripe.com`。油猴按脚本隔离存储，旧脚本保存的 Token 不会自动迁移，需重新粘贴。
 
 ### 订阅代理
-- 生成支付链接默认使用 `http://127.0.0.1:7890`，需自行启动代理。点「订阅 Plus」里的「代理」或油猴菜单「设置订阅代理」可修改，支持 HTTP、HTTPS 和 SOCKS5，例如 `socks5://127.0.0.1:1080`。请只使用可信代理。
-- [油猴逐请求代理](https://www.tampermonkey.net/documentation.php?locale=en&q=GM_xmlhttpRequest)需要 Firefox + Tampermonkey 5.5.6233 或更新版本。不支持时会中止，不会自动改为直连。
-- Chrome、Edge 等浏览器请先配置浏览器或系统代理，确保 `chatgpt.com` 和 `api.stripe.com` 走代理，再在「代理」中输入 `browser`。该模式跟随浏览器规则，脚本无法验证出口，配置不当可能直连。
+- 默认跟随浏览器的网络设置，无需在脚本中配置代理。浏览器未启用代理或规则指定直连时，订阅请求也会直连。
+- 如需指定 HTTP、HTTPS 或 SOCKS5 代理，可点「订阅 Plus」里的「代理」或油猴菜单「设置订阅代理」。[指定代理](https://www.tampermonkey.net/documentation.php?locale=en&q=GM_xmlhttpRequest)仅支持 Firefox + Tampermonkey 5.5.6233 或更新版本。已保存的设置会保留，输入 `browser` 可恢复默认。
 - 上述设置只管生成链接时的会话查询、checkout 和 Stripe 初始化，不改变账号切换、网页访问或付款页的网络设置。打开链接时如需代理，请另为 `pay.openai.com` 等支付域名配置浏览器代理。
 
 ### 生成 Plus 支付链接

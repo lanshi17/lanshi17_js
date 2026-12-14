@@ -89,9 +89,7 @@ test("S5 stripeInit: headers 不含 User-Agent", async () => {
     "https://chatgpt.com/api/auth/session", "https://chatgpt.com/backend-api/payments/checkout",
     "https://api.stripe.com/v1/payment_pages/cs_live_x/init",
   ]);
-  for (const c of sb.xhrCalls) {
-    assert.deepEqual({ ...c.proxy }, { type: "http", host: "127.0.0.1", port: 7890 });
-  }
+  assert.ok(sb.xhrCalls.every((c) => !("proxy" in c)));
   assert.equal(sb.xhrCalls[1].headers["oai-device-id"], "d1");
   assert.equal(sb.xhrCalls[1].headers.Authorization, "Bearer at-valid");
   assert.equal(sb.xhrCalls[2].headers.Authorization, "Bearer pk_x");
@@ -155,8 +153,19 @@ test("S9 runSub: 冷却在 store 持久,重开面板仍被拦", async () => {
   assert.ok(statusText.includes("等") && statusText.includes("秒"));
 });
 
+test("订阅代理: Chrome 无配置时直接跟随浏览器生成链接", async () => {
+  const sb = createSandbox(SCRIPT, { userAgent: "Chrome/136", sessionHandler: () => validSession,
+    checkoutHandler: () => ({ data: checkoutOk() }) });
+  sb.cas.panel({ sub: true });
+  assert.match(sb.getElementText("cas-sub-proxy"), /跟随浏览器/);
+  await sb.getElement("cas-sub-presets").children[0].onclick();
+  assert.equal(sb.getElementText("cas-sub-link"), checkoutOk().url);
+  assert.ok(sb.xhrCalls.every((c) => !("proxy" in c)));
+});
+
 test("订阅代理: 旧版油猴、Chromium 和非法端口均不能静默直连", async () => {
-  for (const opts of [{ tmVersion: "5.5.6232" }, { userAgent: "Chrome/136" },
+  const gmValues = { cas_sub_proxy: "http://localhost:7890" };
+  for (const opts of [{ tmVersion: "5.5.6232", gmValues }, { userAgent: "Chrome/136", gmValues },
     { gmValues: { cas_sub_proxy: "http://localhost:65536" } }]) {
     const sb = createSandbox(SCRIPT, opts);
     sb.cas.panel({ sub: true });
@@ -169,7 +178,7 @@ test("订阅代理: 旧版油猴、Chromium 和非法端口均不能静默直连
 });
 
 test("订阅代理: 明确选择 browser 可沿用浏览器规则，代理断开不重试或改用 fetch", async () => {
-  const sb = createSandbox(SCRIPT, { userAgent: "Chrome/136", promptAnswer: "browser",
+  const sb = createSandbox(SCRIPT, { userAgent: "Chrome/136", promptAnswer: "browser", gmValues: { cas_sub_proxy: "http://localhost:7890" },
     sessionHandler: () => validSession, checkoutHandler: () => { throw new Error("proxy down"); } });
   sb.cas.panel({ sub: true });
   sb.getElement("cas-sub-proxy").click();
@@ -481,4 +490,191 @@ test("E7 panel: 拖放文件即导入", async () => {
   });
   await waitFor(() => !!sb.cas.accounts()["d@e.com"]);
   assert.equal(sb.cas.accounts()["d@e.com"].st, "S");
+});
+
+// ---------- E8-E16:备份往返 / 导入解析 / 列表交互修复 ----------
+test("E8 备份往返:保留 cookieSet / planType / name / accountId", () => {
+  const sb = createSandbox(SCRIPT);
+  const original = {
+    "a@b.com": {
+      st: "ST-1", email: "a@b.com", name: "Alice", accountId: "ACC-1", planType: "plus",
+      platform: "oauth", addedAt: "2026-01-02T03:04:05Z",
+      cookieSet: [
+        { name: "__Secure-authjs.session-token.0", value: "ST-1", domain: "chatgpt.com", expirationDate: 1900000000 },
+        { name: "bad" }, null,
+        { name: "__Secure-authjs.session-token.1", value: "ST-2" },
+      ],
+    },
+  };
+  sb.cas.importJson(sb.cas.buildBackupPayload(original));
+  const rec = sb.cas.accounts()["a@b.com"];
+  assert.equal(rec.planType, "plus");
+  assert.equal(rec.name, "Alice");
+  assert.equal(rec.accountId, "ACC-1");
+  assert.equal(rec.platform, "oauth");
+  assert.equal(rec.cookieSet.length, 2);
+  assert.equal(rec.cookieSet[0].name, "__Secure-authjs.session-token.0");
+  assert.equal(rec.cookieSet[0].expirationDate, 1900000000);
+  assert.equal(rec.cookieSet[1].domain, "");
+  assert.equal(rec.cookieSet[1].expirationDate, null);
+});
+
+test("E9 导入:提取 session.account.id/planType,顶层凭证不被 data 容器误判", () => {
+  const sb = createSandbox(SCRIPT);
+  sb.cas.importJson(JSON.stringify(validSession));
+  const a = sb.cas.accounts()["u@x.com"];
+  assert.equal(a.accountId, "UUID74ac");
+  assert.equal(a.planType, "plus");
+  assert.equal(a.accessToken, "at-valid");
+  assert.equal(a.name, "U Name");
+  assert.equal(a.st, "");
+
+  sb.cas.importJson(JSON.stringify({
+    access_token: "tok-1", email: "b@c.com", data: { foo: 1 },
+    account: { id: "ACC-2", planType: "pro" },
+  }));
+  const b = sb.cas.accounts()["b@c.com"];
+  assert.equal(b.accountId, "ACC-2");
+  assert.equal(b.planType, "pro");
+
+  // 父级 key 是邮箱、账号对象自带显示名时,主键仍应使用邮箱
+  sb.cas.importJson(JSON.stringify({ "d@e.com": { sessionToken: "ST-D", name: "Display" } }));
+  const d = sb.cas.accounts()["d@e.com"];
+  assert.equal(d.email, "d@e.com");
+  assert.equal(d.name, "Display");
+});
+
+test("E10 导入:多行 JSONL 收集全部行,支持前后杂字符与无效行", () => {
+  const sb = createSandbox(SCRIPT);
+  const text = [
+    '{"sessionToken":"S1","email":"a@b.com"}',
+    "",
+    "not json",
+    "{bad}",
+    'prefix {"sessionToken":"S2","email":"c@d.com"} suffix',
+  ].join("\n");
+  sb.cas.importJson(text);
+  const all = sb.cas.accounts();
+  assert.equal(all["a@b.com"].st, "S1");
+  assert.equal(all["c@d.com"].st, "S2");
+
+  sb.cas.importJson('prefix {"sessionToken":"S3","email":"e@f.com"} suffix');
+  assert.equal(sb.cas.accounts()["e@f.com"].st, "S3");
+});
+
+test("E11 导入:裸 ST 去重,重复粘贴不新增账号", () => {
+  const sb = createSandbox(SCRIPT);
+  const first = sb.cas.importJson("A".repeat(24));
+  assert.ok(first.startsWith("acct-"));
+  const second = sb.cas.importJson("A".repeat(24));
+  assert.equal(second, first);
+  assert.equal(Object.keys(sb.cas.accounts()).length, 1);
+  assert.ok(sb.toastTexts().some((t) => t.includes("已存在")));
+});
+
+test("E12 导入后自愈:面板打开时异步刷新当前账号", async () => {
+  const sb = createSandbox(SCRIPT, {
+    cookies: [{ name: "__Secure-next-auth.session-token", value: "REAL-ST", domain: "chatgpt.com" }],
+    sessionHandler: () => validSession,
+  });
+  sb.cas.panel();
+  sb.cas.importAccountsJson({ accounts: [{ sessionToken: "OLD-ST", email: "u@x.com" }] });
+  await waitFor(() => sb.cas.active() === "u@x.com");
+  await waitFor(() => (sb.getElementText("cas-current") || "").includes("u@x.com"));
+  assert.equal(sb.cas.accounts()["u@x.com"].st, "REAL-ST");
+});
+
+test("E13 filterNames: 支持按邮箱/名称/平台/套餐搜索", () => {
+  const sb = createSandbox(SCRIPT);
+  const accounts = {
+    k1: { email: "alice@x.com", name: "Alice", platform: "oauth", planType: "plus" },
+    k2: { email: "bob@y.com", name: "Bob", platform: "codex", planType: "pro" },
+  };
+  assert.deepEqual(sb.cas.filterNames(["k1", "k2"], "alice@", accounts), ["k1"]);
+  assert.deepEqual(sb.cas.filterNames(["k1", "k2"], "bob", accounts), ["k2"]);
+  assert.deepEqual(sb.cas.filterNames(["k1", "k2"], "codex", accounts), ["k2"]);
+  assert.deepEqual(sb.cas.filterNames(["k1", "k2"], "PRO", accounts), ["k2"]);
+  assert.deepEqual(sb.cas.filterNames(["k1", "missing"], "k1", accounts), ["k1"]);
+  assert.deepEqual(sb.cas.filterNames(["k1", "missing"], "alice", accounts), ["k1"]);
+});
+
+test("E14 panel: 当前账号置顶、操作收进第二行、当前行切换按钮禁用", () => {
+  const sb = createSandbox(SCRIPT, {
+    gmValues: {
+      cas_accounts: {
+        "b@y.com": { st: "B", email: "b@y.com", planType: "plus" },
+        "a@x.com": { st: "A", email: "a@x.com" },
+        "c@z.com": { email: "c@z.com", accessToken: "t" },
+      },
+      cas_active: "b@y.com",
+    },
+  });
+  sb.cas.panel();
+  const rows = sb.getElement("cas-list").children;
+  assert.equal(rows.length, 3);
+  assert.equal(rows[0].children[1].textContent, "b@y.com");
+  assert.equal(rows[1].children[1].textContent, "a@x.com");
+  assert.equal(rows[2].children[1].textContent, "c@z.com");
+  const actions = rows[0].children.at(-1);
+  assert.ok(String(actions.className).includes("cas-row-actions"));
+  const switchBtn = actions.children.find((b) => b.dataset.act === "switch");
+  assert.equal(switchBtn.disabled, true);
+  assert.equal(rows[2].children.at(-1).children[0].dataset.act, "copy");
+});
+
+test("E15 panel: 刷新保留搜索词与滚动位置", () => {
+  const sb = createSandbox(SCRIPT, {
+    gmValues: { cas_accounts: { "a@x.com": { st: "A" }, "b@y.com": { st: "B" }, "c@z.com": { st: "C" } } },
+  });
+  sb.cas.panel();
+  const search = sb.getElement("cas-search");
+  search.value = "a";
+  search.oninput();
+  sb.getElement("cas-list").scrollTop = 42;
+  sb.cas.refreshPanel();
+  assert.equal(sb.getElement("cas-search").value, "a");
+  assert.equal(sb.getElement("cas-list").children.length, 1);
+  assert.equal(sb.getElement("cas-list").scrollTop, 42);
+});
+
+test("E16 panel: 复制备份按钮把备份 JSON 写入剪贴板", async () => {
+  const sb = createSandbox(SCRIPT, { gmValues: { cas_accounts: { "a@x.com": { st: "A" } } } });
+  sb.cas.panel();
+  sb.getElement("cas-export-copy").click();
+  await waitFor(() => sb.toastTexts().some((t) => t.includes("已复制到剪贴板")));
+});
+
+test("E17 重命名:更新主键/当前账号,并校验空名、重名与取消", () => {
+  const sb = createSandbox(SCRIPT, {
+    promptAnswer: "新名字",
+    gmValues: { cas_accounts: { "acct-1": { st: "A", email: "a@x.com" }, "b@y.com": { st: "B" } }, cas_active: "acct-1" },
+  });
+  assert.equal(sb.cas.renameAccount("missing"), false);
+  assert.equal(sb.cas.renameAccount("acct-1"), true);
+  assert.ok(!sb.cas.accounts()["acct-1"]);
+  assert.equal(sb.cas.accounts()["新名字"].st, "A");
+  assert.equal(sb.cas.active(), "新名字");
+
+  const same = createSandbox(SCRIPT, {
+    promptAnswer: "   ",
+    gmValues: { cas_accounts: { "acct-1": { st: "A" } } },
+  });
+  assert.equal(same.cas.renameAccount("acct-1"), false);
+  assert.ok(same.toastTexts().some((t) => t.includes("不能为空")));
+
+  const conflict = createSandbox(SCRIPT, {
+    promptAnswer: "b@y.com",
+    gmValues: { cas_accounts: { "a@x.com": { st: "A" }, "b@y.com": { st: "B" } } },
+  });
+  assert.equal(conflict.cas.renameAccount("a@x.com"), false);
+  assert.ok(conflict.toastTexts().some((t) => t.includes("已有同名")));
+
+  const unchanged = createSandbox(SCRIPT, {
+    promptAnswer: "a@x.com",
+    gmValues: { cas_accounts: { "a@x.com": { st: "A" } } },
+  });
+  assert.equal(unchanged.cas.renameAccount("a@x.com"), false);
+
+  const canceled = createSandbox(SCRIPT, { promptAnswer: null, gmValues: { cas_accounts: { "a@x.com": { st: "A" } } } });
+  assert.equal(canceled.cas.renameAccount("a@x.com"), false);
 });

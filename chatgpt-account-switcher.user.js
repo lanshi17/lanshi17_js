@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT 多账号一键切换(本地 ST)
 // @namespace    codex-plus
-// @version      1.11.0
+// @version      1.12.0
 // @description  在 chatgpt.com 保存多个账号的 sessionToken(ST),悬浮球/菜单一键切换,支持备份导入导出。新增 Plus 订阅支付链一键生成(菲律宾 PHP 置顶,Stripe init 三步长链,可直跳 pay.openai.com 支付页)。原理:网页登录态 = HttpOnly cookie `__Secure-next-auth.session-token`,用 GM_cookie 删旧写新后刷新。需要 Tampermonkey(GM_cookie 仅 TM 支持)。导入支持任意结构 JSON:账号对象含 sessionToken / refresh_token / access_token 任一字段即可识别。
 // @author       codex_plus
 // @match        https://chatgpt.com/*
@@ -109,6 +109,13 @@
  * - applySwitch 写 cookie 时带上原始 expirationDate;若记录为空或已过期,默认延长 90 天,
  *   避免写成 session cookie(关标签即失效)
  * - refreshCurrentSt 续期时一并更新 cookieSet,保持 expirationDate 与实际 token 同步
+ *
+ * v1.12.0(备份/导入/账号列表修复)
+ * - 备份往返保留 cookieSet/planType/name/accountId;下载链接延后 60s 释放;面板补「复制备份」按钮
+ * - 导入:带顶层凭证的对象不再被 data/payload 等容器键误判;支持 /api/auth/session 的 account.id/planType
+ * - 多行 JSONL 逐行收集全部账号;裸 ST 去重;导入自愈完成后刷新面板
+ * - 列表:当前账号置顶且禁用切换按钮;操作按钮收进第二行避免邮箱截断;搜索覆盖邮箱/名称/平台/套餐;
+ *   刷新面板保留搜索词与滚动位置;支持行内重命名
  */
 (function () {
   "use strict";
@@ -194,19 +201,43 @@
     return "";
   }
 
+  function parseCookieSet(v) {
+    if (!Array.isArray(v)) return [];
+    const out = [];
+    for (const c of v) {
+      if (!c || typeof c !== "object" || typeof c.name !== "string" || typeof c.value !== "string") continue;
+      out.push({
+        name: c.name,
+        value: c.value,
+        domain: typeof c.domain === "string" ? c.domain : "",
+        expirationDate: typeof c.expirationDate === "number" ? c.expirationDate : null,
+      });
+    }
+    return out;
+  }
+
   // 从单个对象里抠出账号;不是账号(容器/无凭证字段)返回 null
   function accountFromAny(o, hint) {
-    if (!o || typeof o !== "object" || Array.isArray(o) || isContainer(o)) return null;
+    if (!o || typeof o !== "object" || Array.isArray(o)) return null;
+    // 顶层自带凭证的对象即使带 data/payload 等键也是账号本身,不能按容器跳过
+    const direct = ["sessionToken", "session_token", "st", "refresh_token", "refreshToken", "access_token", "accessToken"]
+      .some((k) => typeof o[k] === "string" && o[k]);
+    if (!direct && isContainer(o)) return null;
     const st = pickStr(o, ["sessionToken", "session_token", "st"]); // "st" 兼容本脚本备份格式
     const refreshToken = pickStr(o, ["refresh_token", "refreshToken"]);
     const accessToken = pickStr(o, ["access_token", "accessToken"]);
     if (!st && !refreshToken && !accessToken) return null;
+    const acctObj = o.account && typeof o.account === "object" ? o.account : null;
     const email = pickStr(o, ["email"]);
-    const name = typeof o.name === "string" && o.name ? o.name : "";
-    const accountId = pickStr(o, ["account_id", "accountId", "chatgpt_account_id"]);
+    const name = (typeof o.name === "string" && o.name) ? o.name
+      : (o.user && typeof o.user.name === "string" ? o.user.name : "");
+    const accountId = pickStr(o, ["account_id", "accountId", "chatgpt_account_id"]) ||
+      (acctObj && typeof acctObj.id === "string" ? acctObj.id : "");
+    const planType = pickStr(o, ["planType", "plan_type"]);
+    const cookieSet = parseCookieSet(o.cookieSet);
     const type = typeof o.type === "string" && o.type ? o.type : "";
     const platform = (typeof o.platform === "string" && o.platform) ? o.platform : (type !== "oauth" ? type : "");
-    return { st, refreshToken, accessToken, email, name, accountId, platform, addedAt: pickStr(o, ["addedAt"]), hint: hint || "" };
+    return { st, refreshToken, accessToken, email, name, accountId, planType, cookieSet, platform, addedAt: pickStr(o, ["addedAt"]), hint: hint || "" };
   }
 
   // 命中即收、不再下钻(防止把 credentials 再拆成第二个账号);未命中则按键继续找
@@ -255,9 +286,11 @@
 #cas-search:focus{outline:none;border-color:var(--cas-accent)}
 #cas-list{max-height:min(52vh,420px);overflow-y:auto;padding:6px}
 .cas-btn.is-done{border-color:var(--cas-accent);color:var(--cas-accent)}
-.cas-row{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:10px}
+.cas-row{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;padding:8px 10px;border-radius:10px}
 .cas-row:hover{background:var(--cas-chip)}
 .cas-row.is-active{background:var(--cas-accent-soft)}
+.cas-row-actions{flex:1 0 100%;display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end;padding-left:18px}
+.cas-btn:disabled{opacity:.5;cursor:default}
 .cas-dot{width:8px;height:8px;border-radius:50%;background:var(--cas-border);flex:none}
 .cas-dot.is-on{background:var(--cas-accent)}
 .cas-badge{flex:none;font-size:10px;line-height:1;padding:3px 6px;border-radius:6px;
@@ -498,6 +531,7 @@
       return null;
     }
     const before = getAccounts();
+    const seen = new Set();
     let n = 0, added = 0, updated = 0, missingSt = 0;
     const imported = [];
     for (const f of found) {
@@ -505,19 +539,24 @@
         (f.name && f.name.includes("@") ? f.name : "") ||
         (f.hint && f.hint.includes("@") ? f.hint : "");
       // 主键:邮箱 > 名称 > 父级 key(兼容本脚本备份的 name→账号映射)> account_id
-      const key = f.email || f.name || f.hint || f.accountId || "acct-" + Date.now() + "-" + n;
-      if (before[key]) updated++; else added++;
+      const key = email || f.name || f.hint || f.accountId || "acct-" + Date.now() + "-" + n;
+      const existed = !!before[key] || seen.has(key);
+      if (existed) updated++; else added++;
       upsertAccount(key, {
         st: f.st, refreshToken: f.refreshToken, accessToken: f.accessToken,
-        platform: f.platform, email, accountId: f.accountId, addedAt: f.addedAt,
+        platform: f.platform, email, name: f.name, accountId: f.accountId,
+        planType: f.planType, cookieSet: f.cookieSet, addedAt: f.addedAt,
       });
+      seen.add(key); // 同一批导入内的重复项按更新处理
       imported.push(key);
       if (!f.st) missingSt++;
       n++;
     }
     // 导入后自愈:若当前浏览器登录态正好是其中之一,直接用真实 ST 覆盖导入值
     // (导入的 ST 常是旧快照/滚动过期,当前 cookie 才是权威;不阻塞导入 toast)
-    refreshCurrentSt(imported);
+    refreshCurrentSt(imported).then(() => {
+      if (document.getElementById("cas-panel")) refreshPanel();
+    });
     toast("导入完成:新增 " + added + " 个,更新 " + updated + " 个" +
       (missingSt ? "(" + missingSt + " 个缺 ST:网页切换需 ST,登录该账号后点「保存当前账号」补齐)" : ""));
     refreshPanel();
@@ -529,6 +568,13 @@
     if (!text) { toast("内容为空"); return null; }
 
     if (/^[A-Za-z0-9_\-.]{20,}$/.test(text)) {
+      const all = getAccounts();
+      const existing = Object.keys(all).find((k) => all[k] && all[k].st === text);
+      if (existing) {
+        toast("该 ST 已存在:" + existing);
+        refreshPanel();
+        return existing;
+      }
       const name = "acct-" + Date.now();
       upsertAccount(name, { st: text }); // 直接粘贴裸 ST
       toast("已导入账号:" + name);
@@ -537,7 +583,7 @@
     }
 
     let parsed = null;
-    // 直接解析;失败降级:截首个 { 到末尾 } 的子串,再逐行试
+    // 直接解析;失败降级:截首个 { 到末尾 } 的子串,再逐行收集所有对象
     // (复制 session 常混入尾巴杂字符,整段 JSON.parse 会直接判死)
     const slice = (s) => {
       const i = s.indexOf("{"), j = s.lastIndexOf("}");
@@ -548,9 +594,17 @@
     } catch (e) {
       try { parsed = slice(text); }
       catch (e2) {
+        const items = [];
         for (const line of text.split(/\r?\n/)) {
-          try { parsed = slice(line) || JSON.parse(line); if (parsed) break; } catch (e3) {}
+          const t = line.trim();
+          if (!t) continue;
+          try {
+            items.push(JSON.parse(t));
+          } catch (e3) {
+            try { const o = slice(t); if (o) items.push(o); } catch (e4) {}
+          }
         }
+        if (items.length) parsed = items.length === 1 ? items[0] : items;
       }
       if (!parsed) { toast("不是合法 JSON,也不是 ST 字符串"); return null; }
     }
@@ -659,6 +713,24 @@
     if (getActive() === name) setActive(null);
   }
 
+  function renameAccount(oldName) {
+    const all = getAccounts();
+    if (!all[oldName]) { toast("没有这个账号:" + oldName); return false; }
+    const input = prompt("重命名账号(仅修改列表显示名称):", oldName);
+    if (input === null) return false;
+    const next = input.trim();
+    if (!next) { toast("名称不能为空"); return false; }
+    if (next === oldName) return false;
+    if (all[next]) { toast("已有同名账号:" + next); return false; }
+    all[next] = all[oldName];
+    delete all[oldName];
+    putAccounts(all);
+    if (getActive() === oldName) setActive(next);
+    toast("已重命名为:" + next);
+    refreshPanel();
+    return true;
+  }
+
   // 按钮短暂反馈,避免用户不确定是否点到了
   function flashDone(btn, text) {
     if (!btn) return;
@@ -714,15 +786,17 @@
     document.documentElement.appendChild(a);
     a.click();
     a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    // 给浏览器「另存为」留足时间,避免 blob URL 提前失效导致下载失败
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
   }
   function exportBackupToFile() {
     const all = getAccounts();
     if (!Object.keys(all).length) { toast("还没有账号可备份"); return null; }
     const payload = buildBackupPayload(all);
-    downloadText(backupFileName(), payload);
+    const name = backupFileName();
+    downloadText(name, payload);
     toast("已导出备份文件(" + Object.keys(all).length + " 个账号,含明文 ST,注意保管)");
-    return { name: backupFileName(), payload };
+    return { name, payload };
   }
   async function exportBackup() {
     const all = getAccounts();
@@ -742,8 +816,7 @@
   // 请求体只带 4 个字段,success_url/entry_point/promo_campaign/locale 一律不塞(上游黑名单)。
   // 一次只生成一条:后生成的 checkout 会使先前链接失效。
   const CHECKOUT_URL = "https://chatgpt.com/backend-api/payments/checkout";
-  const DEFAULT_PROXY = "http://127.0.0.1:7890";
-  const proxySetting = () => store.get("cas_sub_proxy", DEFAULT_PROXY);
+  const proxySetting = () => store.get("cas_sub_proxy", "browser");
 
   // GM 的逐请求代理仅 Firefox + Tampermonkey 5.5.6233 起支持。其他环境不能静默忽略 proxy。
   function subscriptionProxy(value = proxySetting()) {
@@ -1033,10 +1106,16 @@
     if (p) p.remove();
   }
 
-  function filterNames(names, q) {
+  function filterNames(names, q, accounts) {
     const t = String(q || "").trim().toLowerCase();
     if (!t) return names;
-    return names.filter((n) => String(n).toLowerCase().indexOf(t) >= 0);
+    return names.filter((n) => {
+      if (String(n).toLowerCase().indexOf(t) >= 0) return true;
+      const a = accounts && accounts[n];
+      if (!a) return false;
+      return [a.email, a.name, a.platform, a.planType].some((v) =>
+        typeof v === "string" && v.toLowerCase().indexOf(t) >= 0);
+    });
   }
 
   function buildRow(name, acct, isActive) {
@@ -1045,6 +1124,8 @@
 
     const nameEl = el("div", "cas-row-main", name);
     nameEl.title = name +
+      (acct && acct.email ? " · " + acct.email : "") +
+      (acct && acct.planType ? " · " + acct.planType : "") +
       (acct && acct.platform ? " · " + acct.platform : "") +
       (acct && acct.addedAt ? " · 保存于 " + acct.addedAt.slice(0, 10) : "");
     row.appendChild(nameEl);
@@ -1060,20 +1141,22 @@
       row.appendChild(plan);
     }
 
+    const actions = el("div", "cas-row-actions");
     // 主操作按钮:有 ST → 切换;仅 API/OAuth 凭证 → 复制 Token(网页切换本就不可用)
     if (acct && acct.st) {
       const btnSwitch = el("button", "cas-btn", "切换");
       btnSwitch.dataset.act = "switch";
       btnSwitch.dataset.name = name;
+      if (isActive) { btnSwitch.disabled = true; btnSwitch.title = "当前已是此账号"; }
       btnSwitch.onclick = () => switchTo(name);
-      row.appendChild(btnSwitch);
+      actions.appendChild(btnSwitch);
     } else {
       const btnCopy = el("button", "cas-btn", "复制Token");
       btnCopy.dataset.act = "copy";
       btnCopy.dataset.name = name;
       btnCopy.title = "复制 access_token / refresh_token,可直接用于 API/Codex 侧";
       btnCopy.onclick = async () => { if (await copyToken(name)) flashDone(btnCopy); };
-      row.appendChild(btnCopy);
+      actions.appendChild(btnCopy);
     }
     // 行内订阅只使用该账号的凭证。
     const btnSub = el("button", "cas-btn", "订阅");
@@ -1081,7 +1164,12 @@
     btnSub.dataset.name = name;
     btnSub.title = "用该账号生成 Plus 订阅支付链(默认菲律宾 PHP,直达 pay.openai.com 长链)";
     btnSub.onclick = () => panel({ sub: true, subAccount: name });
-    row.appendChild(btnSub);
+    actions.appendChild(btnSub);
+    const btnRename = el("button", "cas-btn", "重命名");
+    btnRename.dataset.act = "rename";
+    btnRename.dataset.name = name;
+    btnRename.onclick = () => renameAccount(name);
+    actions.appendChild(btnRename);
     const btnDel = el("button", "cas-btn cas-btn-del", "删除");
     btnDel.dataset.act = "del";
     btnDel.dataset.name = name;
@@ -1103,11 +1191,13 @@
         }, 3000);
       }
     };
-    row.appendChild(btnDel);
+    actions.appendChild(btnDel);
+    row.appendChild(actions);
     return row;
   }
 
   function panel(opts) {
+    const initialQ = (opts && typeof opts.q === "string") ? opts.q : "";
     closePanel();
     const wrap = el("div");
     wrap.id = "cas-panel";
@@ -1118,7 +1208,7 @@
           '<div><div id="cas-title">账号切换</div><div id="cas-current"></div></div>' +
           '<button id="cas-close" title="关闭 (Esc)">×</button>' +
         "</div>" +
-        '<div id="cas-tools"><input id="cas-search" type="search" placeholder="搜索账号…" autocomplete="off"></div>' +
+        '<div id="cas-tools"><input id="cas-search" type="search" placeholder="搜索账号 / 邮箱 / 套餐…" autocomplete="off"></div>' +
         '<div id="cas-list"></div>' +
         '<div id="cas-import-view">' +
           '<textarea id="cas-import-text" placeholder="粘贴会话 JSON 或裸 sessionToken(也可直接把文件拖进面板)&#10;账号对象含 sessionToken / refresh_token / access_token 任一字段即可&#10;兼容本脚本「备份」及 sub2api / CLIProxyAPI 等导出,可含多个账号"></textarea>' +
@@ -1152,6 +1242,7 @@
           '<button id="cas-capture" class="cas-btn">保存当前账号</button>' +
           '<button id="cas-import" class="cas-btn">导入</button>' +
           '<button id="cas-export" class="cas-btn">导出文件</button>' +
+          '<button id="cas-export-copy" class="cas-btn">复制备份</button>' +
           '<button id="cas-sub" class="cas-btn cas-btn-primary">订阅 Plus</button>' +
          "</div>" +
        "</div>";
@@ -1164,13 +1255,14 @@
       : "未跟踪登录态(切换或捕获后显示)";
     const list = wrap.querySelector("#cas-list");
     const searchBox = wrap.querySelector("#cas-search");
-    const names = Object.keys(all).sort();
-    if (searchBox) searchBox.style.display = names.length > 1 ? "" : "none";
+    const names = Object.keys(all).sort((a, b) =>
+      (a === active ? 0 : 1) - (b === active ? 0 : 1) || a.localeCompare(b, undefined, { sensitivity: "base" }));
+    if (searchBox) { searchBox.style.display = names.length > 1 ? "" : "none"; searchBox.value = initialQ; }
 
     // 重新渲染列表(搜索过滤走这个口);innerHTML="" 清空,真实 DOM 与测试垫片行为一致
     function renderList(q) {
       list.innerHTML = "";
-      const shown = filterNames(names, q);
+      const shown = filterNames(names, q, all);
       if (!names.length) {
         const e = el("div", "cas-empty");
         e.appendChild(el("b", "", "还没有账号"));
@@ -1185,13 +1277,15 @@
       for (const n of shown) list.appendChild(buildRow(n, all[n], n === active));
       return shown;
     }
-    renderList("");
+    renderList(initialQ);
+    if (opts && opts.scrollTop) list.scrollTop = opts.scrollTop;
     if (searchBox) searchBox.oninput = () => renderList(searchBox.value);
 
     wrap.querySelector("#cas-close").onclick = closePanel;
     wrap.querySelector("#cas-backdrop").onclick = closePanel;
     wrap.querySelector("#cas-capture").onclick = () => captureCurrent().then(refreshPanel);
     wrap.querySelector("#cas-export").onclick = exportBackupToFile;
+    wrap.querySelector("#cas-export-copy").onclick = exportBackup;
 
     const importView = wrap.querySelector("#cas-import-view");
     const showImport = (show) => {
@@ -1390,7 +1484,15 @@
   }
 
   function refreshPanel() {
-    if (document.getElementById("cas-panel")) panel();
+    const old = document.getElementById("cas-panel");
+    if (old) {
+      const search = old.querySelector("#cas-search");
+      const list = old.querySelector("#cas-list");
+      panel({
+        q: search ? search.value : "",
+        scrollTop: list && typeof list.scrollTop === "number" ? list.scrollTop : 0,
+      });
+    }
     launcher(); // 面板内的捕获/导入/删除都可能改变「当前」,悬浮球同步刷新
   }
 
@@ -1532,7 +1634,7 @@
   // ---------- 测试钩子(仅 __CAS_TEST__ 时暴露) ----------
   if (window.__CAS_TEST__) {
     window.__CAS__ = {
-      importJson, applySwitch, switchTo, captureCurrent, removeAccount, exportBackup, copyToken, buildRow,
+      importJson, refreshPanel, applySwitch, switchTo, captureCurrent, removeAccount, renameAccount, exportBackup, copyToken, buildRow,
       refreshCurrentSt, readCurrentSt,
       generatePlusLink, buildBothCheckoutUrls, buildLongLinkUrls, inferMerchantPath,
       fragmentFromClientSecret, extractSessionIdFromAnyUrl, SUB_PRESETS,

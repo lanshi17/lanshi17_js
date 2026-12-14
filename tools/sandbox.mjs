@@ -200,7 +200,9 @@ export function createSandbox(scriptPath, opts = {}) {
     AbortController,
     URL: URLShim,
     URLSearchParams: nodeUrl.URLSearchParams,
-    setTimeout, clearTimeout,
+    // unref:测试里 60s 下载清理/3s toast 计时器不应拖慢进程退出
+    setTimeout: (fn, ms, ...args) => { const t = setTimeout(fn, ms, ...args); t.unref?.(); return t; },
+    clearTimeout,
     console,
     prompt: (...args) => { promptCalls.push(args); return opts.promptAnswer ?? null; },
     GM_getValue: (k) => gmStore.has(k) ? gmStore.get(k) : undefined,
